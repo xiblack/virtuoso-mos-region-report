@@ -17,7 +17,9 @@
 - **跨层级原理图一键高亮**：选中表格任意器件点击 `Open / Highlight selected`，自动逐级下钻打开最深层子原理图并高亮选中目标 MOS 管（兼容大小写与子模块展平兜底）。
 - **信号安全与防缓存异常**：底层采用 `ipcBeginProcess + ipcWait` 替代 `system()`，避免 Virtuoso 定时器信号中断返回 `-1`；支持容器本地路径 `~/.vbr_mos_region_report/` 免疫共享挂载 FUSE 缓存异常。
 
-![Demo](docs_images/06_demo.png)
+![Real Virtuoso Adaptive MOS Report](docs_images/real_03_report_table_all.png)
+
+![Real Virtuoso Schematic Highlight](docs_images/real_05_schematic_highlight.png)
 
 ---
 

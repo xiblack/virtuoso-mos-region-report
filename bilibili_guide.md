@@ -1,15 +1,17 @@
-# 告别手点查管！Virtuoso MOS 工作区一键检查工具双版本发布（CIW 轻量版 & UI 按钮版）
+# 告别手点查管！Virtuoso MOS 工作区一键检查工具双版本发布（附 IC 6.1.7 实机效果）
 
 做模拟 IC 设计的同学一定深有体会：每次跑完多 Corner PVT 直流仿真，为了确认电路里所有 MOS 管是不是都稳稳待在饱和区（`region == 2`），不得不一层层点进子电路、一个个切换 Corner 逐管核对——既费时间，又很容易漏管。
 
-为了彻底解决这个痛点，我基于 **Cadence Virtuoso SKILL + Python** 封装了一套 **MOS 工作区一键检查工具（`virtuoso-mos-region-report`）**，并在 **Virtuoso IC 6.1.7 + Spectre** 环境下完成了多电路实测。
+为了彻底解决这个痛点，我基于 **Cadence Virtuoso SKILL + Python** 封装了一套 **MOS 工作区一键检查工具（`virtuoso-mos-region-report`）**，并在 **Virtuoso IC 6.1.7 + Spectre** 环境下完成了多电路实机验证，代码已开源：
+
+GitHub 地址：https://github.com/xiblack/virtuoso-mos-region-report
 
 考虑到不同工程师与公司环境的使用规范差异，工具专门拆分为**两个独立版本**：
 
 - **版本一：CIW 轻量版**（仅需在 CIW 中 `load` 脚本，零 UI 侵入、不占右键菜单、无后台定时器）
 - **版本二：UI 按钮集成版**（自动挂载全界面 `MOS` 工具栏按钮与 History 右键菜单，仿真完鼠标一点直达）
 
-本文一次性讲清两个版本的功能区别、部署方法、使用指导与实测效果，直接收藏照抄就能上手！
+本文结合 **Virtuoso 6.1.7 真机截图**，一次性讲清两个版本的功能区别、部署方式、操作指导与实测效果。
 
 ---
 
@@ -24,8 +26,6 @@
 5. **跨层级原理图一键高亮**：表格选中任意行点击 `Open / Highlight selected`，自动从当前 Testbench 逐级下钻打开最深层子原理图并高亮选中目标 MOS 管（兼容实例名大小写差异与子模块展平兜底）。
 6. **信号安全不卡顿**：底层全面改用 Cadence 信号安全的 `ipcBeginProcess + ipcWait`，彻底规避 Virtuoso 定时器中断 `system()` 返回 `-1` 的经典坑。
 
-> 【插图 1：`docs_images/01_cover.png` — 工具封面与核心工作流一览】
-
 ---
 
 ## 二、两个版本有什么区别？怎么选？
@@ -34,7 +34,7 @@
 
 | 对比维度 | CIW 轻量版 | UI 按钮集成版 |
 | --- | --- | --- |
-| 脚本文件 | `virtuoso_mos_region_report_ciw.il` | `virtuoso_mos_region_report_ui.il` |
+| 脚本文件 | `versions/ciw/virtuoso_mos_region_report_ciw.il` | `versions/ui/virtuoso_mos_region_report_ui.il` |
 | 启动方式 | CIW 手动 `load` | CIW `load` 或写入 `~/.cdsinit` |
 | 窗口工具栏按钮 | 不挂载（零 UI 修改） | 自动挂载独立 `MOS` 按钮 |
 | History 右键菜单 | 不覆盖任何菜单钩子 | 自动添加 `MOS DC Region Report` |
@@ -45,8 +45,6 @@
 - 公司环境规范严格、已有自定义 `~/.cdsinit` 菜单或仅偶尔按需检查 -> 选 **CIW 轻量版**；
 - 自己日常高频调电路、跑多 Corner 回归 -> 强烈推荐 **UI 按钮集成版**！
 
-> 【插图 2：`docs_images/03_compare.png` — CIW 轻量版 vs UI 按钮版功能对比】
-
 ---
 
 ## 三、30 秒部署准备
@@ -54,18 +52,18 @@
 ### 1. 环境要求
 
 - Cadence Virtuoso（已实测 **IC 6.1.7-64b** + **Spectre MMSIM 15.1**）
-- Linux / 容器内具备 `python3`（兼容 **Python 3.6+**，仅依赖标准库，无需安装任何第三方包）
+- Linux / 容器内具备 `python3`（兼容 **Python 3.6+**，仅依赖标准库，无需安装第三方包）
 - DC 仿真勾选 **Save DC Operating Point**（等效网表包含 `dcOpInfo info what=oppoint where=rawfile`）
 
-### 2. 推荐同步解析脚本到本地目录（防共享挂载缓存异常）
+### 2. 同步解析脚本到本地目录（推荐）
 
-如果使用 Docker / 虚拟机挂载 `<shared_mount>` 共享目录，建议把解析脚本同步一份到容器本地目录 `~/.vbr_mos_region_report/`，避免宿主机覆盖文件后 FUSE 目录项缓存导致的找不到脚本问题：
+将仓库中的 `scripts/` 与 `assets/` 复制到用户目录 `~/.vbr_mos_region_report/`（可避免容器共享挂载缓存导致的找不到脚本问题）：
 
 ```bash
-mkdir -p ~/.vbr_mos_region_report/scripts
-/bin/cp -f <skill_dir>/scripts/report_mos_regions.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f <skill_dir>/scripts/watch_dc_report.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f <skill_dir>/assets/mos_region.xpm ~/.vbr_mos_region_report/mos_region.xpm
+mkdir -p ~/.vbr_mos_region_report/scripts ~/.vbr_mos_region_report/assets
+cp -f scripts/report_mos_regions.py ~/.vbr_mos_region_report/scripts/
+cp -f scripts/watch_dc_report.py ~/.vbr_mos_region_report/scripts/
+cp -f assets/mos_region.xpm ~/.vbr_mos_region_report/assets/
 ```
 
 ---
@@ -75,9 +73,11 @@ mkdir -p ~/.vbr_mos_region_report/scripts
 打开 Virtuoso 后，只需在 CIW 命令行加载脚本并调用入口命令，**零工具栏改动、零菜单覆盖**：
 
 ```lisp
-load("<skill_dir>/versions/ciw/virtuoso_mos_region_report_ciw.il")
+load("/path/to/versions/ciw/virtuoso_mos_region_report_ciw.il")
 VBRMOSRegionReportOpen()
 ```
+
+![Virtuoso CIW 加载 CIW 轻量版实拍](https://raw.githubusercontent.com/xiblack/virtuoso-mos-region-report/main/docs_images/real_01_ciw_edition.png)
 
 ### 常用 CIW 命令速查
 
@@ -88,7 +88,7 @@ VBRMOSRegionReportOpen()
 ;; 2. 读取当前活动 ADE XL / Maestro 选中或最新的仿真历史
 VBRMOSRegionReportFromADE()
 
-;; 3. 指定会话名和历史名（如历史记录 Interactive.0）
+;; 3. 指定会话名和历史名
 VBRMOSRegionReportFromADE("<adeSession>" "Interactive.0")
 
 ;; 4. 解析单个 dcOpInfo.info 文件（独立 Spectre 仿真同样适用）
@@ -105,8 +105,6 @@ VBRMOSRegionReportShowHidden()
 VBRMOSRegionReportHelp()
 ```
 
-> 【插图 3：`docs_images/04_ciw.png` — CIW 轻量版命令速查】
-
 ---
 
 ## 五、版本二：UI 按钮集成版使用指导
@@ -114,45 +112,46 @@ VBRMOSRegionReportHelp()
 在 CIW 执行（或直接写入 `~/.cdsinit` 实现启动自动生效）：
 
 ```lisp
-load("<skill_dir>/versions/ui/virtuoso_mos_region_report_ui.il")
+load("/path/to/versions/ui/virtuoso_mos_region_report_ui.il")
 ```
 
 加载完成后全程无需再敲命令，**五大 UI 入口直接可用**：
 
-1. **Maestro / ADE XL 工具栏 `MOS` 按钮**：每个窗口拥有独立工具栏实例，点击一键加载该会话当前选中或最新的仿真历史（自动兼容 `.RO` 只读历史）。
+1. **Maestro / ADE XL 工具栏 `MOS` 按钮**：窗口顶部自动挂载独立工具栏按钮，点击一键加载当前选中或最新的仿真历史（自动兼容 `.RO` 只读历史）。
 2. **Data View -> History 右键菜单**：右键任意一条历史记录，直接选择 `MOS DC Region Report`。
 3. **Schematic 原理图工具栏 `MOS` 按钮**：在顶层 Testbench 或任意子电路原理图顶部点击 `MOS`，自动匹配同库已打开的 ADE 会话并刷新最新仿真结果。
 4. **ADE L / Test Editor 工具栏 `MOS` 按钮**：精准识别真实 ADE L 窗口（不会误挂载到 CIW），一键读取最新 `psf/dcOpInfo.info`。
-5. **主报告窗口顶部历史直连栏**：内置 `ADE History` 下拉框与 `Load ADE/Maestro History` 按钮，无需关闭窗口即可自由切换不同历史或刷新最新结果。
+5. **主报告窗口顶部历史直连栏**：内置 `ADE History` 下拉框与 `Load ADE/Maestro History` 按钮，无需关闭窗口即可自由切换历史或刷新最新结果。
 
-> 【插图 4：`docs_images/05_ui.png` — UI 按钮集成版五大一键入口】
+![Virtuoso ADE Assembler (Maestro) 挂载 MOS 工具栏按钮实拍](https://raw.githubusercontent.com/xiblack/virtuoso-mos-region-report/main/docs_images/real_02_maestro_mos_button.png)
 
 ---
 
-## 六、真实电路实测效果展示
+## 六、Virtuoso 6.1.7 实机效果全展示
 
-### 实测案例 1：Maestro 多 Corner LDO 直流仿真（全 UI 入口 + 跨层级高亮）
+### 1. 一键弹出自适应 MOS 工作区全表（多 Corner 自动聚合）
 
-在 Virtuoso 6.1.7 中对 `demo_lib/ldo_tb_dc/maestro`（`Nominal`、`FF_27`、`SS_27` 共 3 个 Corner、27 颗 MOS 管）完成全流程验证：
+点击 Maestro 工具栏上的 **`MOS`** 按钮后，自动解析二进制 PSF 与 `.rdb` 数据库，在 Virtuoso 原生自适应窗口中呈现全部 Corner 的 27 颗 MOS 管（`Nominal`、`FF_27`、`SS_27`），包含 12 列完整工作点参数及顶部历史切换栏、筛选栏和底部操作按钮：
 
-- **全入口一键拉取**：Maestro 工具栏 `MOS`、History 右键菜单、顶层 `ldo_tb_dc` 与子电路 `ldo_ea` 工具栏全部一键成功加载 `Interactive.0`；`Load` 按钮 5 次连测 + 底层 `ipcWait` 10 次压测 **100% 零中断**。
-- **单窗口即时筛选**：点击 `Only FLAG (region != 2)` 瞬间从 27 行中筛出 **4 条**非饱和区记录；叠加 `Corner = SS_27` + `Device = M6` 精准锁定误差放大器管 `I_DUT.I_EA.M6`（`region = 1`，`Vds = 95 mV`）。
-- **跨层级高亮**：选中 `I_DUT.I_EA.M6` 点击 `Open / Highlight selected`，自动逐级下钻打开 `ldo_ea` 原理图并高亮选中 `M6`；选中 `I_DUT.MPA` 自动打开 `ldo_top` 并高亮 `MPA`。
-- **自适应窗口实测**：在 `1014 x 707` 桌面下初始自适应为 `974 x 651`，缩至 `680 x 420` 或 `Maximize`（`998 x 671`）时所有按钮与 12 列数据表平滑伸缩无裁切；`Minimize` 隐藏后再次点 `MOS` 无损恢复。
+![Virtuoso 自适应 MOS 工作区报告窗口实拍（27 行全表）](https://raw.githubusercontent.com/xiblack/virtuoso-mos-region-report/main/docs_images/real_03_report_table_all.png)
 
-> 【插图 5：`docs_images/06_demo.png` — 自适应报告窗口与跨层级高亮实测效果】
+### 2. 单窗口一键筛选非饱和区异常管（`Only FLAG`）
 
-### 实测案例 2：3.3V Bandgap 3-Corner PVT DC 工作区全核查
+点击 **`Only FLAG (region != 2)`**，表格瞬间从 27 行过滤出 4 条处于线性区（`region = 1`）的异常管（功率管 `I_DUT.MPA` 及 `SS_27` 下的误差放大器管 `I_DUT.I_EA.M6`），无需切换弹窗，上方统计条实时更新为 `Showing 4 / 27 rows | FLAG (region != 2): 4`：
 
-对自研 3.3V Bandgap 电路（`demo_lib/bandgap_tb`，17 颗 MOS 管）运行 Spectre 3 Corner 直流仿真（`TT 27C 3.3V`、`FF -40C 3.63V`、`SS 125C 2.97V`），解析共 **51 条记录**：
+![点击 Only FLAG 即时筛选出 4 条异常工作区器件实拍](https://raw.githubusercontent.com/xiblack/virtuoso-mos-region-report/main/docs_images/real_04_report_only_flag.png)
 
-| 核查结果 | 数量 | 具体器件与工程复核结论 |
-| --- | --- | --- |
-| `OK`（`region == 2`） | 45 条 | 全部 15 颗核心/偏置/折叠共源共栅 OTA 管在三 Corner 下均稳定饱和 |
-| `FLAG`（`region == 1`） | 3 条 | 仅启动检测管 `I_BGR.MN_SU`（`Vds ≈ 11.6 mV`，将启动节点拉低，预期正常） |
-| `FLAG`（`region == 0`） | 3 条 | 仅启动下拉管 `I_BGR.MN_PULL`（`Ids ≈ 3 fA`，启动后彻底关断，预期正常） |
+### 3. 跨层级原理图一键定位高亮 + 原理图 `MOS` 按钮联动
 
-短短几秒钟就完成了三 Corner 下全部 51 颗次 MOS 管的工作区签核，输出基准电压 `VREF` 在 TT/FF/SS 下分别为 `1.2000 V` / `1.2102 V` / `1.1872 V`。
+选中异常行 `I_DUT.I_EA.M6` 点击底部 **`Open / Highlight selected`**，工具自动从顶层 Testbench 逐级下钻打开误差放大器子原理图并高亮选中 `M6`（画布白色高亮框 + 左下角 Property Editor 即时显示 `n33` 尺寸参数）；同时原理图左上角也自动挂载了独立的 `MOS` 工具栏按钮：
+
+![跨层级原理图高亮 M6 与原理图 MOS 按钮实拍](https://raw.githubusercontent.com/xiblack/virtuoso-mos-region-report/main/docs_images/real_05_schematic_highlight.png)
+
+### 4. 3.3V Bandgap 3-Corner DC 签核 + 窗口自适应缩放实拍
+
+对 3.3V Bandgap 电路（17 颗 MOS 管）运行 `TT 27C 3.3V`、`FF -40C 3.63V`、`SS 125C 2.97V` 三个 PVT Corner 直流仿真（共 51 条记录），并将窗口缩放到紧凑的 **`840 x 500`** 尺寸验证响应式布局——可见全部按钮、筛选下拉框与数据表同步自适应收缩，无任何裁切；一键筛选出 6 条 `FLAG` 均为启动支路预期管（`MN_SU` 线性区、`MN_PULL` 截止区），其余 15 颗核心/OTA 管在三 Corner 下全部稳定处于饱和区（`region == 2`）：
+
+![窗口缩至 840x500 自适应实拍：3-Corner Bandgap 51 行中筛出 6 条启动支路 FLAG](https://raw.githubusercontent.com/xiblack/virtuoso-mos-region-report/main/docs_images/real_06_bandgap_3corner_adaptive.png)
 
 ---
 
@@ -175,14 +174,14 @@ load("<skill_dir>/versions/ui/virtuoso_mos_region_report_ui.il")
 | `3` | 亚阈值区（Subthreshold） | `FLAG` |
 | `4` | 击穿区（Breakdown） | `FLAG` |
 
-> 提示：`FLAG` 表示需要工程师结合电路设计意图重点复核（如启动关断管处于 `0`、LDO 压差极限下功率管处于 `1`），并不直接等同于电路错误。
+> 提示：`FLAG` 表示需要工程师结合电路意图重点复核（如 Bandgap 启动关断管处于 `0`/`1`、LDO 压差极限下功率管处于 `1`），并不直接等同于电路 Bug。
 
 ---
 
-## 八、总结
+## 八、开源地址与总结
 
-这套 **CIW 轻量版 + UI 按钮集成版** 双版本 MOS 工作区检查工具，把多 Corner 直流仿真后原本需要十几分钟的人工逐管核查，压缩到 **3 秒钟一键定位高亮**。
+项目源码、双版本 SKILL 脚本、Python 解析后端与完整中文手册均已开源：
 
-> 【插图 6：`docs_images/07_outro.png` — 三步快速上手总结】
+https://github.com/xiblack/virtuoso-mos-region-report
 
-觉得有用的话欢迎点赞、收藏、转发给一起调电路的小伙伴，也欢迎在评论区聊聊你平时在 Virtuoso / ADE XL / Maestro 中最想要哪些效率脚本！
+觉得有用的话欢迎在 GitHub 点个 Star，也欢迎 B 站一键三连、转发给一起调电路的小伙伴！
