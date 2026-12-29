@@ -417,7 +417,6 @@ procedure(VBRMOSRegionReportSortBy(column)
     when(table
       VBRMOSRegionReportTable = table
       table~>choices = VBRMOSRegionReportRows
-      table~>value = nil
       VBRMOSRegionReportSelectedRow = nil
     )
     VBRMOSRegionReportRefreshSortHeaders()
@@ -440,7 +439,6 @@ procedure(VBRMOSRegionReportRefreshTable(force)
                     equal(length(table~>choices) 0))))
         table~>choices = VBRMOSRegionReportRows
       )
-      table~>value = nil
       VBRMOSRegionReportSelectedRow = nil
     )
     t
@@ -499,7 +497,6 @@ procedure(VBRMOSRegionReportApplyFilters()
     when(table
       VBRMOSRegionReportTable = table
       table~>choices = VBRMOSRegionReportRows
-      table~>value = nil
       VBRMOSRegionReportSelectedRow = nil
     )
     when(summaryL
@@ -1540,6 +1537,11 @@ procedure(VBRMOSRegionReportShowTable(outDir)
         hiSetFormName(VBRMOSRegionReportForm title)
       )
     )
+    hiDisplayForm(VBRMOSRegionReportForm)
+    hiSetFormSize(VBRMOSRegionReportForm list(initW initH))
+    /* Bind field handles AFTER hiDisplayForm so IC617 hiCreateLayoutForm
+     * has realized its live Qt widgets (accessing/mutating choices prior to
+     * realization can crash IC617). */
     VBRMOSRegionReportHistoryField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportHistoryField2 historyField)
     VBRMOSRegionReportCornerField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportCornerField2 cornerField)
     VBRMOSRegionReportStatusField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportStatusField2 statusField)
@@ -1548,9 +1550,6 @@ procedure(VBRMOSRegionReportShowTable(outDir)
     VBRMOSRegionReportRegionField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportRegionField2 regionField)
     VBRMOSRegionReportSummaryLabel = or(VBRMOSRegionReportForm~>VBRMOSRegionSummaryLabel2 summaryLabel)
     VBRMOSRegionReportTable = or(VBRMOSRegionReportForm~>VBRMOSRegionReportTable2 reportTable)
-    hiDisplayForm(VBRMOSRegionReportForm)
-    hiSetFormSize(VBRMOSRegionReportForm list(initW initH))
-    VBRMOSRegionReportRefreshTable(t)
     printf("[MOS region report] unified adaptive table displayed (%dx%d): %d MOS rows\n"
            initW initH length(rows))
     return(t)
