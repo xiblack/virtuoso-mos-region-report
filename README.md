@@ -14,9 +14,9 @@
 - **二进制 & ASCII PSF 自动兼容**：自动识别 ADE XL / Maestro 默认输出的二进制 PSF（`BINPSF`）并调用 Cadence `psf` 转换解析，完整兼容 `psf` 末尾小数点浮点格式（如 `143068.`）、`NaN`、`Inf`。
 - **多 Corner 自动聚合与 `.rdb` 映射**：扫描历史目录下全部 `psf/dcOpInfo.info` 与 `run.raw/dcOpInfo.info`，读取 `.rdb` SQLite 精准还原 `Nominal`、`FF_27`、`SS_27` 等 Corner 名称，兼容只读运行历史（如 `*.RO`）。
 - **自适应响应式窗口（15 列统一 SI 科学计数法）**：基于 IC617 `hiCreateLayoutForm` 弹性盒布局，自动适配当前屏幕分辨率，展示 `Status / Corner / Hierarchy / Model / Type(NMOS/PMOS) / Region / Margin(V) / Ids / Vgs / Vds / Vth / Vdsat / Gm / Gds / Gm/Id`，所有按钮、多维筛选栏与表格随拖拉缩放同步自适应。
-- **可自定义饱和裕量预警（区分 NMOS/PMOS 正负号）**：除硬性 `FLAG (region != 2)` 外，支持对 `region == 2` 器件进行 `WARN` 裕量预警。严格区分 NMOS (`+`) 与 PMOS (`-`) 电压符号（NMOS `Vds - Vdsat`，PMOS `Vdsat - Vds`），内置 5 种常用签核预设（`Vds-Vdsat(V)[N+/P-]`、`Vds-Vov(V)[N+/P-]`、`Vgs-Vth(V)[N+/P-]`、`Vds/Vdsat[N+/P-]`、`gm/Id(1/V)`）、可调比较符（`<`/`<=`/`>`/`>=`）与阈值（默认 `5.000e-02` V），并支持 **`Custom` 自定义判断语句**（例如 `(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)` 或 `|vdsat|`），实时毫秒级重算无需重跑解析。
+- **可自定义饱和裕量预警（统一绝对值筛选 + 科学计数法）**：除硬性 `FLAG (region != 2)` 外，支持对 `region == 2` 器件进行 `WARN` 裕量预警。`WARN Rule` 不区分 PMOS/NMOS，针对 PMOS（负值）与 NMOS（正值）的属性正负号统一取绝对值筛选（表格本身保留 Spectre 原始正负号）。内置 5 种常用签核预设（`|Vds|-|Vdsat|(V)`、`|Vds|-|Vov|(V)`、`|Vgs|-|Vth|(V)`、`|Vds|/|Vdsat|`、`gm/Id(1/V)`）、可调比较符（`<`/`<=`/`>`/`>=`）与 SI 阈值（默认 `5.000e-02` V），并支持 **`Custom` 自定义判断表达式**（例如 `|vds| - 1.2*|vdsat|`、`|vdsat|`、`|vds| - |vdsat| < 0.2 || |vds|/|vdsat| < 1.5`），实时毫秒级重算无需重跑解析。
 - **模块白名单 / 黑名单过滤（`Include` / `Exclude`）**：支持逗号/分号/空格分隔多关键字（大小写不敏感），可一键屏蔽启动管、数字模块、开关管等预期非饱和器件（如 `Exclude: I_DIG, MN_SU, MN_PULL`），配合 `FLAG + WARN` 快捷按钮精准聚焦真实隐患。
-- **内置 Help 菜单栏与帮助文档窗口**：报告窗口顶部内置 `Help` 菜单栏（`Quick Guide` / `WARN Rules (N+/P-)` / `Custom Expr` / `Filters & CIW API`），点击一键弹出可缩放帮助窗口查看完整使用指导、NMOS/PMOS 符号约定、自定义表达式变量与示例及 CIW/CLI 命令速查；ADE History 右键菜单与独立 HTML 报告同步提供 Help 入口。
+- **内置 `Help` 菜单栏与中英双语帮助文档（`HELP_CN.md`）**：报告窗口顶部内置 `Help` 菜单栏（`Quick Guide` / `WARN Rules` / `Custom Expr` / `Filters & CIW API`），默认读取 [HELP_CN.md](HELP_CN.md) 展示中文使用说明、表达式写法与全关键字速查表，并支持一键 `Lang: CN / EN` 切换；ADE History 右键菜单与独立 HTML 报告同步内置中文帮助。
 - **跨层级原理图一键高亮**：选中表格任意器件点击 `Open / Highlight selected`，自动逐级下钻打开最深层子原理图并高亮选中目标 MOS 管（兼容大小写与子模块展平兜底）。
 - **信号安全与防缓存异常**：底层采用 `ipcBeginProcess + ipcWait` 替代 `system()`，避免 Virtuoso 定时器信号中断返回 `-1`；支持容器本地路径 `~/.vbr_mos_region_report/` 免疫共享挂载 FUSE 缓存异常。
 
@@ -35,10 +35,11 @@
 ### 1. 准备解析后端（Python 3.6+ 标准库，无第三方依赖）
 
 ```bash
-mkdir -p ~/.vbr_mos_region_report/scripts
+mkdir -p ~/.vbr_mos_region_report/scripts ~/.vbr_mos_region_report/assets
 /bin/cp -f scripts/report_mos_regions.py ~/.vbr_mos_region_report/scripts/
 /bin/cp -f scripts/watch_dc_report.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f assets/mos_region.xpm ~/.vbr_mos_region_report/mos_region.xpm
+/bin/cp -f assets/mos_region.xpm ~/.vbr_mos_region_report/assets/
+/bin/cp -f HELP_CN.md ~/.vbr_mos_region_report/HELP_CN.md
 ```
 
 ### 2. 版本一：CIW 轻量版（零 UI 侵入）
@@ -62,14 +63,14 @@ load("/path/to/versions/ui/virtuoso_mos_region_report_ui.il")
 # 解析单个 dcOpInfo.info
 python3 scripts/report_mos_regions.py /path/to/psf/dcOpInfo.info -o /tmp/mos_report
 
-# 解析多 Corner ADE XL / Maestro 历史目录（含自定义 NMOS/PMOS 裕量规则与黑名单过滤）
+# 解析多 Corner ADE XL / Maestro 历史目录（含自定义绝对值裕量规则与黑名单过滤）
 python3 scripts/report_mos_regions.py \
   --history-dir /path/to/results/maestro/Interactive.0 \
   --rdb /path/to/results/maestro/Interactive.0.rdb \
   --history-name Interactive.0 \
   --design lib/cell/maestro \
   --exclude "I_DIG,MN_SU,MN_PULL" \
-  --margin-expr "(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)" \
+  --margin-expr "|vds| - 1.2*|vdsat|" --margin-val 0.05 \
   -o /tmp/mos_report
 ```
 
@@ -77,6 +78,7 @@ python3 scripts/report_mos_regions.py \
 
 ## 文档导航
 
+- 内置中文使用说明与自定义表达式/关键字指南：[HELP_CN.md](HELP_CN.md)
 - 完整中文功能说明与使用指导手册：[MANUAL.md](MANUAL.md)
 - Agent Skill 入口定义：[SKILL.md](SKILL.md)
 - B 站图文介绍稿件：[bilibili_guide.md](bilibili_guide.md)

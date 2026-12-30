@@ -144,10 +144,11 @@ VBRMOSRegionReportAuto(
 ;; 打开已生成的报告目录中的 mos_regions.csv
 VBRMOSRegionReportShowTable("/tmp/mos_report")
 
-;; 自定义饱和裕量预警规则（SI 单位，区分 NMOS:+ / PMOS:- 正负号）
-VBRMOSRegionSetMarginRule("Vds-Vdsat(V)[N+/P-]" "<" 0.1)
-VBRMOSRegionSetMarginRule("Vds/Vdsat[N+/P-]" "<" 1.5)
-VBRMOSRegionSetMarginRule("Custom" "<" 0.05 "(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)")
+;; 自定义饱和裕量预警规则（SI 单位，不区分 PMOS/NMOS，统一取绝对值筛选）
+VBRMOSRegionSetMarginRule("|Vds|-|Vdsat|(V)" "<" 0.1)
+VBRMOSRegionSetMarginRule("|Vds|/|Vdsat|" "<" 1.5)
+VBRMOSRegionSetMarginRule("Custom" "<" 0.05 "|vds| - 1.2*|vdsat|")
+VBRMOSRegionReportShowHelp("expr")  ;; 打开中文帮助文档（支持 CN / EN 一键切换）
 
 ;; 直接根据器件层次路径跳转打开对应原理图并高亮目标 MOS 管
 VBRMOSRegionReportOpenPath("I_DUT.I_EA.M6")
@@ -216,22 +217,26 @@ load("<skill_dir>/versions/ui/virtuoso_mos_region_report_ui.il")
 ### 6.1 窗口分区与自适应规则
 
 - **初始尺寸自适应屏幕**：自动调用 `hiGetMaxScreenCoords()` 获取当前屏幕分辨率，打开即完整适配屏幕，不出现按钮被裁切到屏幕外的问题（最小支持缩至 `680 × 440`）。
-- **第 0 行（内置 Help 菜单栏）**：`Help: Quick Guide | WARN Rules (N+/P-) | Custom Expr | Filters & CIW API`，点击任意入口弹出可缩放帮助窗口，随时查阅完整使用流程、NMOS/PMOS 符号约定、自定义表达式变量列表与可复制示例、CIW/CLI 命令速查（也可在 CIW 运行 `VBRMOSRegionReportShowHelp("guide")` 或在 ADE History 右键菜单点击 `MOS DC Region Report Help`）。
+- **第 0 行（内置 Help 菜单栏，中英双语）**：`Help: Quick Guide | WARN Rules | Custom Expr | Filters & CIW API`，点击弹出可缩放帮助窗口，默认加载 [HELP_CN.md](HELP_CN.md) 展示中文使用说明、表达式写法及全部关键字速查，并支持一键 `Lang: CN / EN` 切换（也可在 CIW 运行 `VBRMOSRegionReportShowHelp("expr")` 或在 ADE History 右键菜单点击 `MOS DC Region Report Help`）。
 - **第 1 行（历史来源栏）**：`ADE History` 下拉框、`Load ADE/Maestro History` 按钮、`Source` 来源路径标签，随窗口宽度按 `2:2:3` 伸缩。
 - **第 2 行（多维筛选栏）**：`Corner`、`Status`（`All` / `FLAG+WARN` / `FLAG` / `WARN` / `OK`）、`Model`、`Region`，下拉切换后**即时刷新表格**。
-- **第 3 行（可自定义饱和裕量预警栏 — 区分 NMOS/PMOS 正负号）**：
-  - `WARN Rule` 下拉框：内置 5 种签核预设 + `Custom` 自定义表达式模式，严格按 Spectre 符号约定区分 NMOS（`+`）与 PMOS（`-`），不以无符号绝对值掩盖反偏异常：
-    - `Vds-Vdsat(V)[N+/P-]`（默认 `< 5.000e-02`）：NMOS 计算 `Vds - Vdsat`，PMOS 计算 `Vdsat - Vds = (-Vds) - (-Vdsat)`；
-    - `Vds-Vov(V)[N+/P-]`（`< 5.000e-02`）：NMOS 计算 `Vds - (Vgs - Vth)`，PMOS 计算 `(-Vds) - (Vth - Vgs)`；
-    - `Vgs-Vth(V)[N+/P-]`（`< 5.000e-02`）：有符号过驱动电压，检测弱反型/亚阈值边缘；
-    - `Vds/Vdsat[N+/P-]`（`< 1.200e+00`）：有符号饱和比值，适合低压/Cascode 检查；
-    - `gm/Id(1/V)`（`> 2.000e+01`）：跨导效率检查；
-    - `Custom`：完全自定义判断语句。
+- **第 3 行（可自定义饱和裕量预警栏 — 不区分 PMOS/NMOS，统一绝对值筛选）**：
+  - `WARN Rule` 下拉框：由于 Spectre 对 NMOS 输出正电压、对 PMOS 输出负电压，内置 5 种规则均统一取绝对值筛选（一套规则覆盖全芯片 NMOS 与 PMOS，表格仍保留 Spectre 原始正负号）：
+    - `|Vds|-|Vdsat|(V)`（默认 `< 5.000e-02`）：饱和压降裕量 `abs(vds) - abs(vdsat)`；
+    - `|Vds|-|Vov|(V)`（`< 5.000e-02`）：过驱动裕量 `abs(vds) - (abs(vgs) - abs(vth))`；
+    - `|Vgs|-|Vth|(V)`（`< 5.000e-02`）：过驱动电压幅值，检测弱反型/亚阈值边缘；
+    - `|Vds|/|Vdsat|`（`< 1.200e+00`）：饱和比值，适合低压/Cascode 检查；
+    - `gm/Id(1/V)`（`> 2.000e+01`）：跨导效率 `|gm/Id|` 检查；
+    - `Custom`：自定义表达式模式。
   - `Op`（`<` / `<=` / `>` / `>=`）与 `Thresh`（SI 科学计数法阈值，如 `5.000e-02`、`200e-3`、`1.5`）。
-  - `Custom Expr` 自定义表达式框（输入非空内容自动切到 `Custom` 模式，内置 AST 安全校验）：
-    - 可用变量：极性标志 `nmos` / `pmos`（布尔）、`is_nmos` / `is_pmos`（`1`/`0`）、`pol`（NMOS `+1` / PMOS `-1`）；原始带符号 SI 电压 `vds` / `vdsat` / `vgs` / `vth` / `ids`；极性归正量 `vds_eff` / `vdsat_eff` / `vgs_eff` / `vth_eff` / `vov` / `margin` / `ratio`；其他 `gm` / `gds` / `gmoverid` / `region` / `thresh`；函数 `abs()`（也支持 `|x|` 简写）、`min()`、`max()`、`sqrt()`；逻辑符 `&&`/`and`、`||`/`or`、`!`/`not`。
-    - **数值表达式**（如 `pol * (vds - 1.2*vdsat)` 或 `|vdsat|`）：结果直接显示在 `Margin(V)` 列并与 `Op` + `Thresh` 比较决定 `WARN`。
-    - **布尔判断语句**（如 `(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)`）：直接为 NMOS 与 PMOS 设定不同公式与不同裕量阈值，触发即为 `WARN`！
+  - `Custom Expr` 自定义表达式框（输入非空内容自动切到 `Custom` 模式，内置 AST 安全校验，完整教程见 [HELP_CN.md](HELP_CN.md)）：
+    - 可用关键字（大小写不敏感，SI 国际单位 V / A / S）：
+      - 原始带符号量（建议套 `|...|` 或 `abs()`）：`vds`、`vdsat`、`vgs`、`vth`、`ids`（别名 `id`）；
+      - 预计算绝对值/常用量（NMOS 与 PMOS 统一为正）：`vds_eff`（`|vds|`）、`vdsat_eff`（`|vdsat|`）、`vgs_eff`（`|vgs|`）、`vth_eff`（`|vth|`）、`margin`（`|vds|-|vdsat|`）、`ratio`（`|vds|/|vdsat|`）、`vov`（`|vgs|-|vth|`）；
+      - 小信号与其他：`gm`、`gds`、`gmoverid`（`|gm/Id|`）、`region`、`thresh`；
+      - 运算符与函数：`+ - * / **`、`|x|` / `abs(x)`、`min()`、`max()`、`sqrt()`、`< <= > >= == !=`、`&&`/`and`、`||`/`or`、`!`/`not`。
+    - **数值型表达式**（如 `|vds| - 1.2*|vdsat|`、`|vdsat|`、`gm / gds`）：结果直接更新到 `Margin(V)` 列并与 `Op` + `Thresh` 比较决定 `WARN`。
+    - **布尔型表达式**（如 `|vds| - |vdsat| < 100e-3 || |vds|/|vdsat| < 1.25`、`margin < 0.1 && gmoverid > 12`）：对 `region == 2` 器件条件为真即标 `WARN`。
 - **第 4 行（模块白名单 / 黑名单与快捷筛选）**：
   - `Include`（白名单）：只显示匹配的模块/器件（逗号、分号或空格分隔，大小写不敏感，如 `I_EA, I_BGR`）；
   - `Exclude`（黑名单）：屏蔽预期非饱和器件（如 `I_DIG, MN_SU, MN_PULL`）；

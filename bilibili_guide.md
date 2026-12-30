@@ -19,7 +19,7 @@ GitHub 地址：https://github.com/xiblack/virtuoso-mos-region-report
 
 1. **自动兼容二进制与 ASCII PSF**：ADE XL / Maestro 默认输出二进制 PSF（BINPSF），工具自动识别并调用 Cadence psf 转换解析，且已兼容 psf 输出的末尾小数点浮点格式（如 143068.）、NaN、Inf 等边界情况，列对齐完全精准。
 2. **多 Corner 自动聚合与精准命名**：递归扫描历史目录下的全部 Corner，自动读取 .rdb SQLite 数据库映射 Nominal、FF_27、SS_27 等真实名称，并兼容只读模式运行生成的 .RO 历史。
-3. **非饱和区标红 FLAG + 可自定义饱和裕量预警 WARN（区分 NMOS/PMOS 正负号）**：严格保留 Spectre 原始整数 region 值（region != 2 记为 FLAG）；同时自动识别每颗器件的 NMOS/PMOS 极性并按正负号计算饱和裕量（NMOS 为 Vds - Vdsat，PMOS 为 Vdsat - Vds，不以绝对值掩盖反偏异常）。支持 5 种签核预设、自由比较符与 SI 科学计数法阈值，更支持用户自由编写 Custom 判断语句（如同时为 NMOS 和 PMOS 指定不同公式与裕量阈值），修改后毫秒级实时重算。
+3. **非饱和区标红 FLAG + 可自定义饱和裕量预警 WARN（不区分 PMOS/NMOS，统一绝对值筛选）**：严格保留 Spectre 原始整数 region 值（region != 2 记为 FLAG）；针对 NMOS（正值）与 PMOS（负值）属性符号差异，所有内置 WARN Rule 均自动采用绝对值（`|Vds|-|Vdsat|`、`|Vds|-|Vov|`、`|Vgs|-|Vth|`、`|Vds|/|Vdsat|`）统一筛选，一套规则即可覆盖全芯片器件，同时支持用户自由编写 Custom 表达式（支持 `|vds|`、`|vdsat|`、`margin`、`ratio`、`&&`/`||` 等），修改后毫秒级实时重算。
 4. **模块白名单 / 黑名单即时过滤（Include / Exclude）**：支持一键过滤数字模块、启动管、开关管等预期非饱和器件（如 Exclude 填 MN_SU, MN_PULL），配合 FLAG + WARN 快捷按钮直击真实隐患。
 5. **全自适应响应式窗口（15 列统一 SI 科学计数法）**：基于 IC 6.1.7 原生 hiCreateLayoutForm 弹性盒布局，自动读取当前屏幕分辨率适配大小；拖拉缩放窗口时，所有按钮、筛选框、自定义规则栏与 15 列数据表（Margin(V)/Ids/Vgs/Vds/Vth/Vdsat/Gm/Gds/Gm/Id 全部统一科学计数法）同步自适应。
 6. **跨层级原理图一键高亮**：表格选中任意行点击 Open / Highlight selected，自动从当前 Testbench 逐级下钻打开最深层子原理图并高亮选中目标 MOS 管（兼容实例名大小写差异与子模块展平兜底）。
@@ -151,11 +151,11 @@ load("/path/to/versions/ui/virtuoso_mos_region_report_ui.il")
 
 ![窗口缩至 840x500 自适应实拍：3-Corner Bandgap 51 行中筛出 6 条启动支路 FLAG](https://cdn.jsdelivr.net/gh/xiblack/virtuoso-mos-region-report@main/docs_images/real_06_bandgap_3corner_adaptive.png)
 
-### 5. v1.1.0 新特性实拍：自定义 NMOS/PMOS 裕量判断语句 + 黑名单过滤 + 内置 Help 菜单栏
+### 5. 新特性实拍：自定义绝对值饱和裕量预警 + 黑名单过滤 + 内置中英双语 Help 菜单栏
 
-在 3-Corner Bandgap 实测中，窗口顶部新增内置 Help 菜单栏（Quick Guide / WARN Rules / Custom Expr / Filters & CIW API），随时可点开查阅使用说明与表达式示例；同时使用 Exclude 栏一键屏蔽启动支路（MN_SU, MN_PULL），在 Custom Expr 中编写区分 NMOS 与 PMOS 正负号的自定义判断语句 `(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)` 并点击 FLAG + WARN，无需重跑仿真即可毫秒级筛出 11 条低裕量预警器件（所有数值统一 SI 科学计数法，Type 列自动标明 NMOS/PMOS）：
+在 3-Corner Bandgap 实测中，窗口顶部新增内置 Help 菜单栏（Quick Guide / WARN Rules / Custom Expr / Filters & CIW API，支持中文 HELP_CN.md 与英文一键切换），随时可点开查阅使用说明、表达式写法与全部关键字用法；同时使用 Exclude 栏一键屏蔽启动支路（MN_SU, MN_PULL），并在 Custom Expr 中编写统一绝对值判断语句 `|vds| - 1.2*|vdsat|`（配合 `Op = <`、`Thresh = 1.500e-01`）并点击 FLAG + WARN，无需重跑仿真即可毫秒级筛出低裕量预警器件（所有电学列统一 SI 科学计数法）：
 
-![Virtuoso v1.1.0 自定义 NMOS/PMOS 饱和裕量预警、黑名单过滤与 Help 菜单栏实拍](https://cdn.jsdelivr.net/gh/xiblack/virtuoso-mos-region-report@main/docs_images/real_07_margin_warn_exclude.png)
+![Virtuoso 自定义绝对值饱和裕量预警、黑名单过滤与 Help 菜单栏实拍](https://cdn.jsdelivr.net/gh/xiblack/virtuoso-mos-region-report@main/docs_images/real_07_margin_warn_exclude.png)
 
 ![Virtuoso 内置 Help 使用指导与 Custom Expr 语法速查窗口实拍](https://cdn.jsdelivr.net/gh/xiblack/virtuoso-mos-region-report@main/docs_images/real_08_help_guide.png)
 

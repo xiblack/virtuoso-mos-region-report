@@ -231,10 +231,10 @@ def matches_include_exclude(path, include_tokens, exclude_tokens):
 
 
 RULE_LABELS = {
-    "vds_vdsat": "Vds-Vdsat(V)[N+/P-]",
-    "vds_vov": "Vds-Vov(V)[N+/P-]",
-    "vov": "Vgs-Vth(V)[N+/P-]",
-    "vds_ratio": "Vds/Vdsat[N+/P-]",
+    "vds_vdsat": "|Vds|-|Vdsat|(V)",
+    "vds_vov": "|Vds|-|Vov|(V)",
+    "vov": "|Vgs|-|Vth|(V)",
+    "vds_ratio": "|Vds|/|Vdsat|",
     "gmoverid": "gm/Id(1/V)",
     "custom": "Custom",
 }
@@ -245,11 +245,14 @@ for _k in list(RULE_LABELS.keys()):
 # Backward-compatible aliases
 _LABEL_TO_RULE.update({
     "|vds|-|vdsat|(mv)": "vds_vdsat",
+    "vds-vdsat(v)[n+/p-]": "vds_vdsat",
     "vds-vdsat(mv)[n+/p-]": "vds_vdsat",
-    "|vds|/|vdsat|": "vds_ratio",
+    "vds/vdsat[n+/p-]": "vds_ratio",
     "|vds|-|vov|(mv)": "vds_vov",
+    "vds-vov(v)[n+/p-]": "vds_vov",
     "vds-vov(mv)[n+/p-]": "vds_vov",
     "|vgs|-|vth|(mv)": "vov",
+    "vgs-vth(v)[n+/p-]": "vov",
     "vgs-vth(mv)[n+/p-]": "vov",
 })
 
@@ -428,7 +431,7 @@ def describe_margin_rule(rule="vds_vdsat", op="<", val=0.05, expr="", expr_err=F
         if any(tok in clean for tok in ("<", ">", "==", "!=", "&&", "||", " and ", " or ")):
             return "Custom: %s" % clean
         return "Custom(%s) %s %.3e" % (clean, op, val)
-    lbl = RULE_LABELS.get(rkey, "Vds-Vdsat(V)[N+/P-]")
+    lbl = RULE_LABELS.get(rkey, "|Vds|-|Vdsat|(V)")
     return "%s %s %.3e" % (lbl, op, val)
 
 
@@ -443,13 +446,9 @@ def enrich_margin_and_status(
     margin_op="<",
     margin_expr="",
 ):
-    """Compute PMOS/NMOS sign-aware saturation margin metrics (SI Volts) and
-    status (FLAG / WARN / OK) using a preset rule or custom expression.
-
-    Sign convention (Spectre dcOpInfo, SI Volts):
-      NMOS (pol = +1): Vds > 0, Vdsat > 0, Vgs > 0, Vth > 0 -> margin = Vds - Vdsat
-      PMOS (pol = -1): Vds < 0, Vdsat < 0, Vgs < 0, Vth < 0 -> margin = Vdsat - Vds
-    """
+    """Compute unified absolute-value saturation margin metrics (SI Volts) and
+    status (FLAG / WARN / OK) so NMOS (+) and PMOS (-) devices are screened
+    uniformly without needing separate PMOS/NMOS rules."""
     rkey = normalize_rule_name(margin_rule)
     op = normalize_op_name(margin_op)
     cmp_fn = _OP_FUNCS[op]
@@ -484,15 +483,12 @@ def enrich_margin_and_status(
         ratio = None
         vov = None
         if _finite(vds) and _finite(vdsat):
-            vds_eff = pol * vds
-            vdsat_eff = pol * vdsat
-            margin_v = vds_eff - vdsat_eff
-            if vdsat_eff > 1e-12:
-                ratio = vds_eff / vdsat_eff
-            else:
-                ratio = 999.0 if vds_eff >= 0.0 else -999.0
+            vds_abs = abs(vds)
+            vdsat_abs = abs(vdsat)
+            margin_v = vds_abs - vdsat_abs
+            ratio = (vds_abs / vdsat_abs) if vdsat_abs > 1e-12 else 999.0
         if _finite(vgs) and _finite(vth):
-            vov = pol * (vgs - vth)
+            vov = abs(vgs) - abs(vth)
 
         r["vds_margin"] = margin_v
 
@@ -509,14 +505,14 @@ def enrich_margin_and_status(
                 is_warn = cmp_fn(metric, margin_val)
         elif rkey == "vds_vov":
             if _finite(vds) and _finite(vov):
-                metric = pol * vds - vov
+                metric = abs(vds) - vov
                 is_warn = cmp_fn(metric, margin_val)
         elif rkey == "vov":
             if _finite(vov):
                 metric = vov
                 is_warn = cmp_fn(metric, margin_val)
         elif rkey == "gmoverid":
-            metric = gmoverid
+            metric = abs(gmoverid) if _finite(gmoverid) else None
             if _finite(metric):
                 is_warn = cmp_fn(metric, margin_val)
         elif rkey == "custom" and compiled_expr is not None:
@@ -526,10 +522,10 @@ def enrich_margin_and_status(
                 "vgs": vgs,
                 "vth": vth,
                 "vov": vov,
-                "vds_eff": (pol * vds) if _finite(vds) else None,
-                "vdsat_eff": (pol * vdsat) if _finite(vdsat) else None,
-                "vgs_eff": (pol * vgs) if _finite(vgs) else None,
-                "vth_eff": (pol * vth) if _finite(vth) else None,
+                "vds_eff": abs(vds) if _finite(vds) else None,
+                "vdsat_eff": abs(vdsat) if _finite(vdsat) else None,
+                "vgs_eff": abs(vgs) if _finite(vgs) else None,
+                "vth_eff": abs(vth) if _finite(vth) else None,
                 "pol": pol,
                 "sign": pol,
                 "nmos": not is_pmos,
@@ -540,7 +536,7 @@ def enrich_margin_and_status(
                 "id": ids,
                 "gm": gm,
                 "gds": gds,
-                "gmoverid": gmoverid,
+                "gmoverid": abs(gmoverid) if _finite(gmoverid) else None,
                 "region": reg,
                 "margin": margin_v,
                 "ratio": ratio,
@@ -741,27 +737,28 @@ def write_outputs(
         '<button onclick="setMode(\'flag\')">Only FLAG</button>'
         '<button onclick="setMode(\'warn\')">Only WARN</button>'
         '<button onclick="setMode(\'all\')">Show All</button>'
-        '<button onclick="toggleHelp()">Help / Guide</button>'
+        '<button onclick="toggleHelp()">Help / 中文使用说明</button>'
         ' Include: <input id="inc" value="%s" placeholder="e.g. I_EA, I_BGR" oninput="applyAll()">'
         ' Exclude: <input id="exc" value="%s" placeholder="e.g. I_DIG, MN_SU" oninput="applyAll()">'
         '</div><div class="bar">'
         'WARN Rule: <select id="rule" onchange="onRuleChange()">%s</select>'
         ' Op: <select id="op" onchange="applyAll()">%s</select>'
         ' Thresh: <input id="mv" type="text" value="%.3e" style="width:90px" oninput="applyAll()">'
-        ' Custom Expr: <input id="expr" value="%s" style="width:380px" placeholder="(nmos && vds - vdsat < 50e-3) || (pmos && vdsat - vds < 50e-3)" oninput="onExprEdit()">'
+        ' Custom Expr: <input id="expr" value="%s" style="width:380px" placeholder="|vds| - 1.2*|vdsat|  or  |vds|-|vdsat|<0.1 || |vds|/|vdsat|<1.25" oninput="onExprEdit()">'
         '</div>'
-        '<div id="helpbox" style="display:none;background:#f8f9fa;border:1px solid #cbd5e1;padding:12px;margin:8px 0;font-size:13px;line-height:1.5">'
-        '<b>Quick Guide:</b> <code>FLAG</code> = <code>region != 2</code> (0=cutoff, 1=triode, 2=sat, 3=subth, 4=breakdown); '
-        '<code>WARN</code> = <code>region == 2</code> failing the active saturation margin rule (SI Volts, scientific notation).<br>'
-        '<b>NMOS/PMOS Sign Convention:</b> NMOS (<code>pol=+1</code>): <code>Vds &gt; 0, Vdsat &gt; 0</code> &rarr; <code>margin = Vds - Vdsat</code>; '
-        'PMOS (<code>pol=-1</code>): <code>Vds &lt; 0, Vdsat &lt; 0</code> &rarr; <code>margin = Vdsat - Vds = (-Vds) - (-Vdsat)</code>.<br>'
-        '<b>Custom Expr Variables:</b> <code>nmos</code>, <code>pmos</code>, <code>pol</code> (+1/-1), '
-        '<code>vds</code>, <code>vdsat</code>, <code>vgs</code>, <code>vth</code>, <code>vov</code>, '
-        '<code>vds_eff</code>, <code>vdsat_eff</code>, <code>margin</code>, <code>ratio</code>, <code>ids</code>, <code>gm</code>, <code>gds</code>, <code>gmoverid</code>, <code>region</code>, <code>thresh</code>; '
-        'functions: <code>abs()</code> / <code>|x|</code>, <code>min()</code>, <code>max()</code>, <code>sqrt()</code>; logic: <code>&amp;&amp;/and</code>, <code>||/or</code>, <code>!/not</code>.<br>'
-        '<b>Examples:</b> <code>(nmos &amp;&amp; vds - vdsat &lt; 200e-3) || (pmos &amp;&amp; vdsat - vds &lt; 800e-3)</code> | '
-        '<code>pol * (vds - 1.2*vdsat)</code> (compared with Op + Thresh) | <code>|vdsat|</code>.<br>'
-        '<b>Include / Exclude:</b> comma, semicolon, or space-separated case-insensitive substrings (e.g. Exclude: <code>I_DIG, MN_SU, MN_PULL</code>).'
+        '<div id="helpbox" style="display:none;background:#f8f9fa;border:1px solid #cbd5e1;padding:14px;margin:8px 0;font-size:13px;line-height:1.65">'
+        '<b>一、状态与绝对值筛选说明（统一 SI 科学计数法，不区分 PMOS/NMOS）：</b><br>'
+        '• <code>FLAG</code> = <code>region != 2</code>（0=截止，1=线性，2=饱和，3=亚阈值，4=击穿）；<code>WARN</code> = <code>region == 2</code> 且触发下方预警规则。<br>'
+        '• 因 Spectre 对 NMOS 输出正值、对 PMOS 输出负值，所有内置 <code>WARN Rule</code> 均采用<b>绝对值</b>（<code>|Vds|-|Vdsat|</code>、<code>|Vds|-|Vov|</code>、<code>|Vgs|-|Vth|</code>、<code>|Vds|/|Vdsat|</code>）统一筛选，表格仍保留原始正负号。<br>'
+        '<b>二、Custom Expr 表达式两种写法：</b><br>'
+        '• <b>数值型</b>（不含比较/逻辑符）：计算结果更新到 <code>Margin(V)</code> 列，并与左侧 <code>Op + Thresh</code> 比较触发 WARN。例：<code>|vds| - 1.2*|vdsat|</code>、<code>|vdsat|</code>、<code>gm / gds</code>。<br>'
+        '• <b>布尔型</b>（含 <code>&lt; &lt;= &gt; &gt;= == != &amp;&amp; ||</code>）：条件为真直接触发 WARN。例：<code>|vds| - |vdsat| &lt; 100e-3 || |vds|/|vdsat| &lt; 1.25</code>、<code>margin &lt; 0.1 &amp;&amp; gmoverid &gt; 12</code>。<br>'
+        '<b>三、全部可用关键字（大小写不敏感，SI 国际单位：电压 V / 电流 A / 电导 S）：</b><br>'
+        '• 原始带符号量（建议套 <code>|...|</code> 或 <code>abs()</code>）：<code>vds</code>、<code>vdsat</code>、<code>vgs</code>、<code>vth</code>、<code>ids</code>（别名 <code>id</code>）。<br>'
+        '• 预计算绝对值/衍生量（NMOS 与 PMOS 统一为正）：<code>vds_eff</code>(=|vds|)、<code>vdsat_eff</code>(=|vdsat|)、<code>vgs_eff</code>(=|vgs|)、<code>vth_eff</code>(=|vth|)、<code>margin</code>(=|vds|-|vdsat|)、<code>ratio</code>(=|vds|/|vdsat|)、<code>vov</code>(=|vgs|-|vth|)。<br>'
+        '• 小信号与其他：<code>gm</code>、<code>gds</code>、<code>gmoverid</code>(=|gm/Id|)、<code>region</code>、<code>thresh</code>。<br>'
+        '• 运算符与函数：<code>+ - * / **</code>、<code>|x|</code> / <code>abs(x)</code>、<code>min()</code>、<code>max()</code>、<code>sqrt()</code>、<code>&lt; &lt;= &gt; &gt;= == !=</code>、<code>&amp;&amp;/and</code>、<code>||/or</code>、<code>!/not</code>。<br>'
+        '<b>四、避坑与筛选：</b>电压单位为 V（50mV 写 <code>50e-3</code> 或 <code>0.05</code>），请勿写无绝对值的 <code>vds - vdsat</code>（PMOS 为负）。<code>Include</code>/<code>Exclude</code> 支持逗号/分号/空格分隔多关键字（如 Exclude：<code>I_DIG, MN_SU, MN_PULL</code>）。'
         '</div>'
         '<table id="t"><thead><tr>%s</tr></thead><tbody>'
     ) % (
@@ -817,7 +814,7 @@ def write_outputs(
         "function onRuleChange(){const r=document.getElementById('rule').value;"
         "if(DEF[r]){document.getElementById('op').value=DEF[r][0];document.getElementById('mv').value=DEF[r][1];}"
         "else if(r==='custom'&&!document.getElementById('expr').value.trim()){"
-        "document.getElementById('expr').value='(nmos && vds - vdsat < 50e-3) || (pmos && vdsat - vds < 50e-3)';}"
+        "document.getElementById('expr').value='|vds| - 1.2*|vdsat|';}"
         "applyAll();}"
         "function onExprEdit(){if(document.getElementById('expr').value.trim())document.getElementById('rule').value='custom';applyAll();}"
         "function cmp(a,op,b){return op==='<'?a<b:(op==='<='?a<=b:(op==='>'?a>b:a>=b));}"
@@ -840,11 +837,11 @@ def write_outputs(
         "const reg=parseInt(x.dataset.region,10);"
         "const pmos=x.dataset.mostype==='PMOS',nmos=!pmos,pol=pmos?-1:1;"
         "const vds=parseFloat(x.dataset.vds),vdsat=parseFloat(x.dataset.vdsat),vgs=parseFloat(x.dataset.vgs),vth=parseFloat(x.dataset.vth);"
-        "const vds_eff=pol*vds,vdsat_eff=pol*vdsat,vgs_eff=pol*vgs,vth_eff=pol*vth;"
-        "const ids=parseFloat(x.dataset.ids),gm=parseFloat(x.dataset.gm),gds=parseFloat(x.dataset.gds),gmoverid=parseFloat(x.dataset.gmoverid);"
+        "const vds_eff=Math.abs(vds),vdsat_eff=Math.abs(vdsat),vgs_eff=Math.abs(vgs),vth_eff=Math.abs(vth);"
+        "const ids=parseFloat(x.dataset.ids),gm=parseFloat(x.dataset.gm),gds=parseFloat(x.dataset.gds),gmoverid=Math.abs(parseFloat(x.dataset.gmoverid));"
         "const margin=vds_eff-vdsat_eff;"
-        "const ratio=vdsat_eff>1e-12?(vds_eff/vdsat_eff):(vds_eff>=0?999:-999);"
-        "const vov=pol*(vgs-vth);"
+        "const ratio=vdsat_eff>1e-12?(vds_eff/vdsat_eff):999;"
+        "const vov=vgs_eff-vth_eff;"
         "let metric=margin,warn=false;"
         "if(rule==='vds_vdsat'){metric=margin;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
         "else if(rule==='vds_ratio'){metric=ratio;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
@@ -863,7 +860,7 @@ def write_outputs(
         "const okExc=!exc.length||!exc.some(t=>txt.includes(t));"
         "const vis=okMode&&okInc&&okExc;x.style.display=vis?'':'none';"
         "if(vis){shown++;if(st==='FLAG')fCnt++;else if(st==='WARN')wCnt++;}});"
-        "document.getElementById('summary').innerHTML='Showing <b>'+shown+'</b> rows | FLAG: <b>'+fCnt+'</b> | WARN: <b>'+wCnt+'</b>'+(exprErr?' | <b style=\"color:#b91c1c\">Custom [invalid expr]</b>':'')+' (SI scientific notation, NMOS:+ / PMOS:-)';}"
+        "document.getElementById('summary').innerHTML='Showing <b>'+shown+'</b> rows | FLAG: <b>'+fCnt+'</b> | WARN: <b>'+wCnt+'</b>'+(exprErr?' | <b style=\"color:#b91c1c\">Custom [invalid expr]</b>':'')+' (SI scientific notation, |abs| rules)';}"
         "applyAll();</script>"
     )
     (out / "mos_regions.html").write_text(head)
