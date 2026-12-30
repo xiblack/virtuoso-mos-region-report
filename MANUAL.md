@@ -33,6 +33,7 @@
 virtuoso-mos-region-report/
 ├── SKILL.md                                   # Skill 元数据与速查入口
 ├── MANUAL.md                                  # 本手册（功能说明与使用指导）
+├── HELP_CN.md                                 # 内置中文帮助文档与自定义表达式/关键字速查
 ├── versions/
 │   ├── ciw/
 │   │   └── virtuoso_mos_region_report_ciw.il  # 【版本一】纯 CIW load 版
@@ -40,6 +41,7 @@ virtuoso-mos-region-report/
 │       └── virtuoso_mos_region_report_ui.il   # 【版本二】UI 按钮集成版
 ├── scripts/
 │   ├── report_mos_regions.py                  # 核心解析引擎（Python 3.6+）
+│   ├── help_viewer_cn.py                      # GTK3/Pango 中文帮助窗口（免重启解决 LC_ALL=C 乱码）
 │   └── watch_dc_report.py                     # 可选：DC 仿真完成监听脚本
 ├── assets/
 │   └── mos_region.xpm                         # 工具栏 16x16 图标
@@ -53,21 +55,35 @@ virtuoso-mos-region-report/
 - **Python 3**：容器或 Linux 服务器内需有 `python3`（兼容 **Python 3.6+**，仅依赖标准库 `sqlite3` / `csv` / `json` / `subprocess` 等，无需安装第三方包）。
 - **Cadence `psf` 命令**：位于 `PATH`（如 `$CDSHOME/bin/psf`），用于自动将 ADE XL / Maestro 默认输出的二进制 PSF 转为 ASCII 解析。
 
-### 3.3 安装部署建议（尤其是 Docker / 虚拟机共享目录环境）
+### 3.3 安装部署指南（公司 Linux EDA 服务器 & Docker / 共享目录）
 
-如果 Virtuoso 运行在 Docker 容器或 Linux 虚拟机中，共享目录挂载在 `<shared_mount>`（例如 macOS Docker Desktop FUSE 共享挂载），建议将解析脚本同步一份到容器/服务器本地 Linux 目录 `~/.vbr_mos_region_report/`，可彻底避免宿主机编辑文件后 FUSE 目录项缓存导致的 `ENOENT`（文件找不到）问题：
+本工具**无需 `root` 权限**、**无需安装第三方 Python 包**、对电路与仿真结果**完全只读**。
+
+#### 方式 A：个人部署（推荐，无需设置环境变量）
+将仓库完整复制到用户本地目录 `~/.vbr_mos_region_report/`（工具默认自动查找此目录；在 Docker Desktop FUSE 等共享挂载环境下也可彻底避免宿主机覆盖文件后的 `ENOENT` dentry 缓存问题）：
 
 ```bash
-mkdir -p ~/.vbr_mos_region_report/scripts
-/bin/cp -f <skill_dir>/scripts/report_mos_regions.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f <skill_dir>/scripts/watch_dc_report.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f <skill_dir>/assets/mos_region.xpm ~/.vbr_mos_region_report/mos_region.xpm
+mkdir -p ~/.vbr_mos_region_report
+/bin/cp -rf <skill_dir>/* ~/.vbr_mos_region_report/
 ```
 
-SKILL 脚本查找解析器的优先级如下（使用真实 `infile()` 打开校验而非仅 `stat`）：
-1. 环境变量 `$VBR_MOS_REGION_SKILL_DIR/scripts/report_mos_regions.py`（若已配置）；
-2. 本地目录 `~/.vbr_mos_region_report/scripts/report_mos_regions.py`；
-3. 共享目录 `<skill_dir>/scripts/report_mos_regions.py`。
+#### 方式 B：公司团队共享部署（公共只读目录）
+将仓库放到公司公共只读路径（例如 `/proj/eda/tools/virtuoso-mos-region-report`，权限 `chmod -R a+rX`），在团队环境配置中设置 `VBR_MOS_REGION_SKILL_DIR`：
+
+```bash
+# bash / zsh
+export VBR_MOS_REGION_SKILL_DIR=/proj/eda/tools/virtuoso-mos-region-report
+
+# csh / tcsh
+setenv VBR_MOS_REGION_SKILL_DIR /proj/eda/tools/virtuoso-mos-region-report
+```
+
+> **离线内网服务器提示**：在有网电脑下载仓库压缩包传至公司服务器解压即可；启动 Virtuoso 的 shell 需保证 `which python3`（3.6+）和 `which psf` 可用（如老 RHEL 服务器需先 `module load python/3.x`）。若服务器未安装 GTK3（`python3-gobject`）或中文字体，可用 `VBRMOSRegionReportShowHelp("expr" "en")` 打开原生英文帮助窗口，或直接查看输出目录的 `mos_regions.html` 与仓库内的 `HELP_CN.md`。
+
+SKILL 脚本查找解析器、中文帮助与图标的优先级如下（使用真实 `infile()` 打开校验而非仅 `stat`）：
+1. 环境变量 `$VBR_MOS_REGION_SKILL_DIR` 对应子路径（若已配置）；
+2. 本地目录 `~/.vbr_mos_region_report/`；
+3. 当前工作目录 `<cwd>/scripts/`。
 
 ### 3.4 配置开机自动加载（可选）
 
@@ -240,7 +256,7 @@ load("<skill_dir>/versions/ui/virtuoso_mos_region_report_ui.il")
 - **第 4 行（模块白名单 / 黑名单与快捷筛选）**：
   - `Include`（白名单）：只显示匹配的模块/器件（逗号、分号或空格分隔，大小写不敏感，如 `I_EA, I_BGR`）；
   - `Exclude`（黑名单）：屏蔽预期非饱和器件（如 `I_DIG, MN_SU, MN_PULL`）；
-  - `Apply` / `Reset`：应用或一键恢复默认条件（`Vds-Vdsat(V)[N+/P-] < 5.000e-02`）；
+  - `Apply` / `Reset`：应用或一键恢复默认条件（`|Vds|-|Vdsat|(V) < 5.000e-02`）；
   - `FLAG + WARN`：一键只看非饱和区（`FLAG`）和低裕量预警（`WARN`）器件；
   - `Only FLAG`：一键只看硬性非饱和区（`region != 2`）器件。
 - **第 5 行（实时统计栏）**：实时显示 `Showing X / Y rows | FLAG (region != 2): N | WARN (<当前规则>): W | OK: M`。

@@ -20,9 +20,13 @@
 - **跨层级原理图一键高亮**：选中表格任意器件点击 `Open / Highlight selected`，自动逐级下钻打开最深层子原理图并高亮选中目标 MOS 管（兼容大小写与子模块展平兜底）。
 - **信号安全与防缓存异常**：底层采用 `ipcBeginProcess + ipcWait` 替代 `system()`，避免 Virtuoso 定时器信号中断返回 `-1`；支持容器本地路径 `~/.vbr_mos_region_report/` 免疫共享挂载 FUSE 缓存异常。
 
-![Real Virtuoso v1.1.0 Custom Margin Warning and Include/Exclude](docs_images/real_07_margin_warn_exclude.png)
+![Real Virtuoso v1.1.2 Built-in Absolute-Value WARN Rule](docs_images/real_09_builtin_warn_rule.png)
 
-![Real Virtuoso Built-in Help Guide](docs_images/real_08_help_guide.png)
+![Real Virtuoso v1.1.2 Include/Exclude Subblock Filter](docs_images/real_10_include_exclude_filter.png)
+
+![Real Virtuoso v1.1.2 Custom Expr Margin Warning and Exclude](docs_images/real_07_margin_warn_exclude.png)
+
+![Real Virtuoso Built-in GTK3 Chinese Help Guide](docs_images/real_08_help_guide.png)
 
 ![Real Virtuoso Adaptive MOS Report](docs_images/real_03_report_table_all.png)
 
@@ -32,16 +36,23 @@
 
 ## 快速开始
 
-### 1. 准备解析后端（Python 3.6+ 标准库，无第三方依赖）
+### 1. 部署到本机或公司 Linux EDA 服务器（免 root，仅依赖 Python 3.6+ 标准库）
 
+**方式 A：个人部署（最省事，无需环境变量）**
 ```bash
-mkdir -p ~/.vbr_mos_region_report/scripts ~/.vbr_mos_region_report/assets
-/bin/cp -f scripts/report_mos_regions.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f scripts/watch_dc_report.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f scripts/help_viewer_cn.py ~/.vbr_mos_region_report/scripts/
-/bin/cp -f assets/mos_region.xpm ~/.vbr_mos_region_report/assets/
-/bin/cp -f HELP_CN.md ~/.vbr_mos_region_report/HELP_CN.md
+mkdir -p ~/.vbr_mos_region_report
+cp -rf /path/to/virtuoso-mos-region-report/* ~/.vbr_mos_region_report/
 ```
+
+**方式 B：公司团队共享部署（放到公共只读目录，如 `/proj/eda/tools/virtuoso-mos-region-report`）**
+```bash
+# bash / zsh（放在团队启动环境脚本中）
+export VBR_MOS_REGION_SKILL_DIR=/proj/eda/tools/virtuoso-mos-region-report
+
+# csh / tcsh
+setenv VBR_MOS_REGION_SKILL_DIR /proj/eda/tools/virtuoso-mos-region-report
+```
+> 离线内网服务器可先在有网环境下载 Release 压缩包，传到服务器解压即可；启动 Virtuoso 的 shell 需保证 `which python3`（3.6+）与 `which psf`（Cadence 自带）可用。
 
 ### 2. 版本一：CIW 轻量版（零 UI 侵入）
 
@@ -92,6 +103,7 @@ virtuoso-mos-region-report/
 ├── README.md
 ├── SKILL.md
 ├── MANUAL.md
+├── HELP_CN.md                                 # 内置中文使用说明与自定义表达式/关键字指南
 ├── bilibili_guide.md
 ├── LICENSE
 ├── versions/
@@ -99,10 +111,11 @@ virtuoso-mos-region-report/
 │   └── ui/virtuoso_mos_region_report_ui.il    # 版本二：UI 按钮集成版
 ├── scripts/
 │   ├── report_mos_regions.py                  # 核心解析引擎（Python 3.6+）
+│   ├── help_viewer_cn.py                      # GTK3/Pango 高清中文帮助窗口（免疫 LC_ALL=C 乱码）
 │   └── watch_dc_report.py                     # 可选：DC 仿真完成自动监听
 ├── assets/
 │   └── mos_region.xpm                         # 16x16 工具栏图标
-├── docs_images/                               # 配套高清说明配图
+├── docs_images/                               # 配套实机截图与说明配图
 └── references/
     └── dcoppoint-format.md                    # PSF 格式参考
 ```
