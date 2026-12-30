@@ -93,7 +93,6 @@ python3 scripts/report_mos_regions.py \
 - 内置中文使用说明与自定义表达式/关键字指南：[HELP_CN.md](HELP_CN.md)
 - 完整中文功能说明与使用指导手册：[MANUAL.md](MANUAL.md)
 - Agent Skill 入口定义：[SKILL.md](SKILL.md)
-- B 站图文介绍稿件：[bilibili_guide.md](bilibili_guide.md)
 - Spectre PSF / `dcOpInfo.info` 解析格式说明：[references/dcoppoint-format.md](references/dcoppoint-format.md)
 
 ## 目录结构
@@ -104,7 +103,6 @@ virtuoso-mos-region-report/
 ├── SKILL.md
 ├── MANUAL.md
 ├── HELP_CN.md                                 # 内置中文使用说明与自定义表达式/关键字指南
-├── bilibili_guide.md
 ├── LICENSE
 ├── versions/
 │   ├── ciw/virtuoso_mos_region_report_ciw.il  # 版本一：CIW 轻量版
