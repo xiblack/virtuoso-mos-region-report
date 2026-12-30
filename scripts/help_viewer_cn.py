@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 TOPIC_META = [
@@ -194,24 +195,230 @@ def run_gtk(sections_zh, initial_topic="guide", initial_lang="zh"):
     Gtk.main()
 
 
+def clean_cadence_env_if_needed():
+    """Strip Cadence-bundled library paths that often break system GTK3/Qt/Tk
+    when launched from inside Virtuoso on RHEL/CentOS EDA servers, then
+    re-exec once with the cleaned environment."""
+    if os.environ.get("VBR_HELP_CLEAN_ENV") == "1":
+        return
+    cadence_markers = (
+        "cadence", "ic6", "ic23", "tools.lnx86", "dfii", "/oa_", "mmsim", "spectre"
+    )
+    need_reexec = False
+    new_env = dict(os.environ)
+
+    ld = new_env.get("LD_LIBRARY_PATH", "")
+    if ld:
+        parts = [p for p in ld.split(":") if p]
+        kept = [p for p in parts if not any(m in p.lower() for m in cadence_markers)]
+        if len(kept) != len(parts):
+            need_reexec = True
+            if kept:
+                new_env["LD_LIBRARY_PATH"] = ":".join(kept)
+            else:
+                new_env.pop("LD_LIBRARY_PATH", None)
+
+    for var in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "TCL_LIBRARY", "TK_LIBRARY"):
+        val = new_env.get(var, "")
+        if val and any(m in val.lower() for m in cadence_markers):
+            new_env.pop(var, None)
+            need_reexec = True
+
+    if new_env.get("LC_ALL") in ("C", "POSIX"):
+        new_env.pop("LC_ALL", None)
+    new_env.setdefault("LANG", "en_US.UTF-8")
+
+    if need_reexec:
+        new_env["VBR_HELP_CLEAN_ENV"] = "1"
+        try:
+            os.execve(sys.executable, [sys.executable] + sys.argv, new_env)
+        except Exception:
+            pass
+
+
+def run_qt(sections_zh, initial_topic="guide", initial_lang="zh"):
+    qt_mod = None
+    for mod in ("PyQt5", "PySide2", "PyQt6", "PySide6"):
+        try:
+            widgets = __import__(mod + ".QtWidgets", fromlist=["QApplication"])
+            gui = __import__(mod + ".QtGui", fromlist=["QFont"])
+            qt_mod = (mod, widgets, gui)
+            break
+        except Exception:
+            continue
+    if qt_mod is None:
+        raise RuntimeError("No Qt Python bindings available")
+
+    _, QtWidgets, QtGui = qt_mod
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+    win = QtWidgets.QWidget()
+    win.setWindowTitle("Virtuoso MOS 工作区检查工具 - 使用说明与表达式指南 (Help)")
+    win.resize(900, 680)
+
+    layout = QtWidgets.QVBoxLayout(win)
+    topbar = QtWidgets.QHBoxLayout()
+    hdr = QtWidgets.QLabel("<b>Virtuoso MOS DC Region Report — 中文使用说明与自定义表达式速查</b>")
+    topbar.addWidget(hdr)
+    topbar.addStretch(1)
+    lang_btn = QtWidgets.QPushButton()
+    topbar.addWidget(lang_btn)
+    layout.addLayout(topbar)
+
+    tabs = QtWidgets.QTabWidget()
+    layout.addWidget(tabs, 1)
+
+    font = QtGui.QFont("Monospace", 10)
+    editors = {}
+    for key, title in TOPIC_META:
+        ed = QtWidgets.QPlainTextEdit()
+        ed.setReadOnly(True)
+        ed.setFont(font)
+        editors[key] = ed
+        tabs.addTab(ed, title)
+
+    state = {"lang": initial_lang}
+
+    def refresh():
+        is_zh = state["lang"] == "zh"
+        for key, _ in TOPIC_META:
+            content = (
+                sections_zh.get(key) or EN_SECTIONS.get(key, "")
+                if is_zh
+                else EN_SECTIONS.get(key, "")
+            )
+            editors[key].setPlainText(content)
+        lang_btn.setText("切换英文 (EN)" if is_zh else "切换中文 (CN)")
+
+    def on_toggle():
+        state["lang"] = "en" if state["lang"] == "zh" else "zh"
+        refresh()
+
+    lang_btn.clicked.connect(on_toggle)
+    refresh()
+
+    botbar = QtWidgets.QHBoxLayout()
+    botbar.addStretch(1)
+    close_btn = QtWidgets.QPushButton("关闭 (Close)")
+    close_btn.clicked.connect(win.close)
+    botbar.addWidget(close_btn)
+    layout.addLayout(botbar)
+
+    topic_keys = [k for k, _ in TOPIC_META]
+    if initial_topic in topic_keys:
+        tabs.setCurrentIndex(topic_keys.index(initial_topic))
+
+    win.show()
+    if hasattr(app, "exec"):
+        app.exec()
+    else:
+        app.exec_()
+
+
+def run_tk(sections_zh, initial_topic="guide", initial_lang="zh"):
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title("Virtuoso MOS 工作区检查工具 - 使用说明与表达式指南 (Help)")
+    root.geometry("900x680")
+    root.minsize(640, 440)
+
+    state = {"lang": initial_lang}
+    top = ttk.Frame(root, padding=(10, 8, 10, 4))
+    top.pack(fill="x")
+    ttk.Label(
+        top,
+        text="Virtuoso MOS DC Region Report — 中文使用说明与自定义表达式速查",
+    ).pack(side="left")
+    lang_btn = ttk.Button(top, text="")
+    lang_btn.pack(side="right")
+
+    nb = ttk.Notebook(root)
+    nb.pack(fill="both", expand=True, padx=10, pady=4)
+
+    widgets = {}
+    for key, title in TOPIC_META:
+        frame = ttk.Frame(nb)
+        sb_y = ttk.Scrollbar(frame, orient="vertical")
+        sb_x = ttk.Scrollbar(frame, orient="horizontal")
+        txt = tk.Text(
+            frame,
+            wrap="word",
+            yscrollcommand=sb_y.set,
+            xscrollcommand=sb_x.set,
+            padx=10,
+            pady=8,
+            font=("TkFixedFont", 10),
+        )
+        sb_y.config(command=txt.yview)
+        sb_x.config(command=txt.xview)
+        sb_y.pack(side="right", fill="y")
+        sb_x.pack(side="bottom", fill="x")
+        txt.pack(side="left", fill="both", expand=True)
+        nb.add(frame, text=title)
+        widgets[key] = txt
+
+    def refresh():
+        is_zh = state["lang"] == "zh"
+        for key, _ in TOPIC_META:
+            content = (
+                sections_zh.get(key) or EN_SECTIONS.get(key, "")
+                if is_zh
+                else EN_SECTIONS.get(key, "")
+            )
+            w = widgets[key]
+            w.configure(state="normal")
+            w.delete("1.0", "end")
+            w.insert("1.0", content)
+            w.configure(state="disabled")
+        lang_btn.configure(text="切换英文 (EN)" if is_zh else "切换中文 (CN)")
+
+    def on_toggle():
+        state["lang"] = "en" if state["lang"] == "zh" else "zh"
+        refresh()
+
+    lang_btn.configure(command=on_toggle)
+    refresh()
+
+    bot = ttk.Frame(root, padding=(10, 4, 10, 8))
+    bot.pack(fill="x")
+    ttk.Button(bot, text="关闭 (Close)", command=root.destroy).pack(side="right")
+
+    topic_keys = [k for k, _ in TOPIC_META]
+    if initial_topic in topic_keys:
+        nb.select(topic_keys.index(initial_topic))
+
+    root.mainloop()
+
+
 def run_zenity(help_path):
     z = shutil.which("zenity")
     if not z or not help_path:
         return False
-    subprocess.Popen(
-        [
-            z,
-            "--text-info",
-            "--title=Virtuoso MOS 工作区检查工具 - 中文使用说明",
-            "--width=860",
-            "--height=640",
-            "--filename=%s" % help_path,
-        ]
-    )
-    return True
+    try:
+        proc = subprocess.Popen(
+            [
+                z,
+                "--text-info",
+                "--title=Virtuoso MOS 工作区检查工具 - 中文使用说明",
+                "--width=860",
+                "--height=640",
+                "--filename=%s" % help_path,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return False
+    # Verify zenity actually stayed alive (did not immediately crash on DISPLAY/GTK)
+    time.sleep(0.35)
+    rc = proc.poll()
+    return rc is None or rc == 0
 
 
 def main():
+    clean_cadence_env_if_needed()
+
     ap = argparse.ArgumentParser(description="Show Chinese/English Help Guide for virtuoso-mos-region-report.")
     ap.add_argument(
         "--help-file",
@@ -220,6 +427,7 @@ def main():
     )
     ap.add_argument("--topic", default="guide", choices=["guide", "warn", "expr", "filter"])
     ap.add_argument("--lang", default="zh", choices=["zh", "en"])
+    ap.add_argument("--backend", default="auto", choices=["auto", "gtk", "qt", "tk", "zenity", "none"])
     a = ap.parse_args()
 
     # Ensure UTF-8 locale inside this child process even if Virtuoso has LC_ALL=C
@@ -228,11 +436,36 @@ def main():
     os.environ.setdefault("LANG", "en_US.UTF-8")
 
     sections_zh = load_cn_sections(a.help_file)
-    try:
-        run_gtk(sections_zh, initial_topic=a.topic, initial_lang=a.lang)
-    except Exception:
-        if not run_zenity(a.help_file):
-            sys.exit(1)
+    if a.backend == "none":
+        sys.stderr.write("help_viewer_cn: forced none backend\n")
+        sys.exit(1)
+
+    order = (
+        ["gtk", "qt", "tk", "zenity"]
+        if a.backend == "auto"
+        else [a.backend]
+    )
+    errors = []
+    for backend in order:
+        try:
+            if backend == "gtk":
+                run_gtk(sections_zh, initial_topic=a.topic, initial_lang=a.lang)
+                return
+            if backend == "qt":
+                run_qt(sections_zh, initial_topic=a.topic, initial_lang=a.lang)
+                return
+            if backend == "tk":
+                run_tk(sections_zh, initial_topic=a.topic, initial_lang=a.lang)
+                return
+            if backend == "zenity":
+                if run_zenity(a.help_file):
+                    return
+                errors.append("zenity: unavailable or exited immediately")
+        except Exception as exc:
+            errors.append("%s: %s" % (backend, exc))
+
+    sys.stderr.write("help_viewer_cn: no GUI backend succeeded (%s)\n" % "; ".join(errors))
+    sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -2237,32 +2237,56 @@ procedure(VBRMOSRegionReportHelpContentEN(topic)
 )
 
 procedure(VBRMOSRegionReportCloseHelp()
-  when(and(VBRMOSRegionHelpProc isCallable('ipcKillProcess))
-    errset(ipcKillProcess(VBRMOSRegionHelpProc) nil)
+  let((oldProc)
+    oldProc = VBRMOSRegionHelpProc
+    VBRMOSRegionHelpProc = nil
+    when(and(oldProc isCallable('ipcKillProcess))
+      errset(ipcKillProcess(oldProc) nil)
+    )
+    when(VBRMOSRegionHelpForm
+      errset(hiFormDone(VBRMOSRegionHelpForm) nil)
+      VBRMOSRegionHelpForm = nil
+    )
+    VBRMOSRegionHelpTextField = nil
+    t
   )
-  VBRMOSRegionHelpProc = nil
-  when(VBRMOSRegionHelpForm
-    errset(hiFormDone(VBRMOSRegionHelpForm) nil)
-    VBRMOSRegionHelpForm = nil
+)
+
+/* Async exit callback for help_viewer_cn.py: if the external UTF-8 GUI viewer
+ * cannot start on a host (e.g. missing GTK3/Qt/Tk/zenity), automatically open
+ * Virtuoso's guaranteed built-in native Help dialog instead of silently showing
+ * nothing. */
+procedure(VBRMOSRegionOnHelpViewerExit(cid status)
+  when(equal(cid VBRMOSRegionHelpProc)
+    VBRMOSRegionHelpProc = nil
+    when(not(equal(status 0))
+      printf("[MOS region report] external UTF-8 Help viewer unavailable (status %L); opening built-in Virtuoso Help window.\n" status)
+      VBRMOSRegionReportShowNativeHelp(or(VBRMOSRegionHelpTopic "guide"))
+    )
   )
-  VBRMOSRegionHelpTextField = nil
   t
 )
 
 procedure(VBRMOSRegionReportLaunchGTKHelp(topic lang)
-  let((viewer helpFile cmd proc)
+  let((viewer helpFile cmd proc oldProc extraArgs)
     viewer = car(errset(VBRMOSRegionGetScriptPath("help_viewer_cn.py") nil))
     helpFile = VBRMOSRegionGetHelpCNPath()
+    extraArgs = getShellEnvVar("VBR_MOS_REGION_HELP_ARGS")
     if(and(stringp(viewer) VBRMOSRegionFileReadableP(viewer)
            stringp(helpFile) VBRMOSRegionFileReadableP(helpFile)
            isCallable('ipcBeginProcess))
       progn(
-        when(and(VBRMOSRegionHelpProc isCallable('ipcKillProcess))
-          errset(ipcKillProcess(VBRMOSRegionHelpProc) nil)
+        oldProc = VBRMOSRegionHelpProc
+        VBRMOSRegionHelpProc = nil
+        when(and(oldProc isCallable('ipcKillProcess))
+          errset(ipcKillProcess(oldProc) nil)
         )
         cmd = sprintf(nil "%s \"%s\" --help-file \"%s\" --topic \"%s\" --lang \"%s\""
                       VBRMOSRegionGetPythonCmd() viewer helpFile topic lang)
-        proc = car(errset(ipcBeginProcess(cmd) nil))
+        when(and(stringp(extraArgs) strlen(extraArgs) > 0)
+          cmd = strcat(cmd " " extraArgs)
+        )
+        proc = car(errset(ipcBeginProcess(cmd "" nil nil 'VBRMOSRegionOnHelpViewerExit) nil))
         when(proc
           VBRMOSRegionHelpProc = proc
         )
@@ -2285,132 +2309,140 @@ procedure(VBRMOSRegionReportSetHelpTopic(topic)
 )
 
 procedure(VBRMOSRegionReportToggleHelpLang()
-  VBRMOSRegionReportLaunchGTKHelp(or(VBRMOSRegionHelpTopic "guide") "zh")
+  unless(VBRMOSRegionReportLaunchGTKHelp(or(VBRMOSRegionHelpTopic "guide") "zh")
+    printf("[MOS region report] external Chinese Help viewer not found; see HELP_CN.md in package directory.\n")
+  )
   t
 )
 
+procedure(VBRMOSRegionReportShowNativeHelp(@optional (topic "guide"))
+  let((txt bGuide bWarn bExpr bFilter bLang bClose textField rowNav rowBot layout
+       initW initH scr scrW scrH shown)
+    VBRMOSRegionHelpTopic = topic
+    txt = VBRMOSRegionReportHelpContentEN(topic)
+    shown = nil
+    when(and(VBRMOSRegionHelpForm
+             car(errset(VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2 nil)))
+      errset(VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2~>value = txt nil)
+      when(car(errset(hiDisplayForm(VBRMOSRegionHelpForm) nil))
+        shown = t
+      )
+    )
+    unless(shown
+      when(VBRMOSRegionHelpForm
+        errset(hiFormDone(VBRMOSRegionHelpForm) nil)
+        VBRMOSRegionHelpForm = nil
+      )
+      bGuide = hiCreateButton(
+        ?name 'VBRMOSRegionHelpBtnGuide2
+        ?buttonText "1. Quick Guide"
+        ?callback "VBRMOSRegionReportSetHelpTopic(\"guide\")")
+      bWarn = hiCreateButton(
+        ?name 'VBRMOSRegionHelpBtnWarn2
+        ?buttonText "2. WARN Rules"
+        ?callback "VBRMOSRegionReportSetHelpTopic(\"warn\")")
+      bExpr = hiCreateButton(
+        ?name 'VBRMOSRegionHelpBtnExpr2
+        ?buttonText "3. Custom Expr"
+        ?callback "VBRMOSRegionReportSetHelpTopic(\"expr\")")
+      bFilter = hiCreateButton(
+        ?name 'VBRMOSRegionHelpBtnFilter2
+        ?buttonText "4. Filters & API"
+        ?callback "VBRMOSRegionReportSetHelpTopic(\"filter\")")
+      bLang = hiCreateButton(
+        ?name 'VBRMOSRegionHelpBtnLang2
+        ?buttonText "Open Chinese (CN)"
+        ?callback "VBRMOSRegionReportToggleHelpLang()")
+      bClose = hiCreateButton(
+        ?name 'VBRMOSRegionHelpBtnClose2
+        ?buttonText "Close"
+        ?callback "VBRMOSRegionReportCloseHelp()")
+      textField = hiCreateMLTextField(
+        ?name 'VBRMOSRegionHelpText2
+        ?value txt
+        ?editable nil
+        ?hasVerticalScrollbar t
+        ?hasHorizontalScrollbar t)
+      scr = when(isCallable('hiGetMaxScreenCoords)
+              car(errset(hiGetMaxScreenCoords() nil)))
+      scrW = if(and(listp(scr) numberp(car(scr)) car(scr) > 400) car(scr) 1280)
+      scrH = if(and(listp(scr) numberp(cadr(scr)) cadr(scr) > 300) cadr(scr) 800)
+      initW = min(840 max(620 scrW - 96))
+      initH = min(680 max(500 scrH - 64))
+      if(and(isCallable('hiCreateLayoutForm)
+             isCallable('hiCreateVerticalBoxLayout)
+             isCallable('hiCreateHorizontalBoxLayout))
+        progn(
+          rowNav = hiCreateHorizontalBoxLayout(
+            'VBRMOSRegionHelpRowNav2
+            ?spacing 6
+            ?items list(
+              list(bGuide  'stretch 1)
+              list(bWarn   'stretch 1)
+              list(bExpr   'stretch 1)
+              list(bFilter 'stretch 1)
+              list(bLang   'stretch 1)))
+          rowBot = hiCreateHorizontalBoxLayout(
+            'VBRMOSRegionHelpRowBot2
+            ?spacing 6
+            ?items list(
+              list(bClose 'stretch 1)))
+          layout = hiCreateVerticalBoxLayout(
+            'VBRMOSRegionHelpMain2
+            ?margins list(8 8 8 8)
+            ?spacing 6
+            ?items list(
+              list(rowNav    'stretch 0)
+              list(textField 'stretch 1)
+              list(rowBot    'stretch 0)))
+          VBRMOSRegionHelpForm = hiCreateLayoutForm(
+            'VBRMOSRegionHelpForm2
+            "MOS DC Region Report - Help & Usage Guide"
+            layout
+            ?buttonLayout 'Empty
+            ?dialogStyle 'modeless
+            ?initialSize list(initW initH)
+            ?minSize list(520 340)
+            ?sizePolicy 'expanding)
+        )
+        progn(
+          VBRMOSRegionHelpForm = hiCreateAppForm(
+            ?name 'VBRMOSRegionHelpForm2
+            ?fields list(
+              list(bGuide    10:8   145:28)
+              list(bWarn    163:8   145:28)
+              list(bExpr    316:8   145:28)
+              list(bFilter  469:8   145:28)
+              list(bLang    622:8   128:28)
+              list(textField 10:44  740:440)
+              list(bClose   320:494 120:28))
+            ?initialSize list(initW initH)
+            ?buttonLayout 'Empty
+            ?dontBlock t)
+          hiSetFormName(VBRMOSRegionHelpForm "MOS DC Region Report - Help & Usage Guide")
+        )
+      )
+      hiDisplayForm(VBRMOSRegionHelpForm)
+      hiSetFormSize(VBRMOSRegionHelpForm list(initW initH))
+      VBRMOSRegionHelpTextField = or(VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2 textField)
+    )
+    t
+  )
+)
+
 procedure(VBRMOSRegionReportShowHelp(@optional (topic "guide") (lang nil))
-  let((useLang txt bGuide bWarn bExpr bFilter bLang bClose textField rowNav rowBot layout
-       initW initH scr scrW scrH)
+  let((useLang)
     VBRMOSRegionHelpTopic = topic
     useLang = if(stringp(lang) then lang else or(VBRMOSRegionHelpLang "zh"))
     when(stringp(lang) VBRMOSRegionHelpLang = lang)
-    /* For Chinese Help (default), launch the GTK3/Pango UTF-8 viewer so CJK
-     * glyphs render crisply even when Virtuoso runs under LC_ALL=C.  If the
-     * external viewer is unavailable or EN is requested, fall back to the
-     * built-in ASCII English Virtuoso Help dialog (zero mojibake). */
+    /* For Chinese Help (default), launch the external UTF-8 viewer (GTK3/Qt/Tk/
+     * zenity) so CJK glyphs render crisply even when Virtuoso runs under
+     * LC_ALL=C.  If launching fails or exits non-zero, VBRMOSRegionOnHelpViewerExit
+     * automatically falls back to Virtuoso's built-in Help dialog. */
     if(and(equal(useLang "zh")
            VBRMOSRegionReportLaunchGTKHelp(topic "zh"))
       t
-      progn(
-        txt = VBRMOSRegionReportHelpContentEN(topic)
-        if(and(VBRMOSRegionHelpForm
-               VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2)
-          progn(
-            VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2~>value = txt
-            errset(hiDisplayForm(VBRMOSRegionHelpForm) nil)
-          )
-          progn(
-            when(VBRMOSRegionHelpForm
-              errset(hiFormDone(VBRMOSRegionHelpForm) nil)
-              VBRMOSRegionHelpForm = nil
-            )
-            bGuide = hiCreateButton(
-              ?name 'VBRMOSRegionHelpBtnGuide2
-              ?buttonText "1. Quick Guide"
-              ?callback "VBRMOSRegionReportSetHelpTopic(\"guide\")")
-            bWarn = hiCreateButton(
-              ?name 'VBRMOSRegionHelpBtnWarn2
-              ?buttonText "2. WARN Rules"
-              ?callback "VBRMOSRegionReportSetHelpTopic(\"warn\")")
-            bExpr = hiCreateButton(
-              ?name 'VBRMOSRegionHelpBtnExpr2
-              ?buttonText "3. Custom Expr"
-              ?callback "VBRMOSRegionReportSetHelpTopic(\"expr\")")
-            bFilter = hiCreateButton(
-              ?name 'VBRMOSRegionHelpBtnFilter2
-              ?buttonText "4. Filters & API"
-              ?callback "VBRMOSRegionReportSetHelpTopic(\"filter\")")
-            bLang = hiCreateButton(
-              ?name 'VBRMOSRegionHelpBtnLang2
-              ?buttonText "Open Chinese (CN)"
-              ?callback "VBRMOSRegionReportToggleHelpLang()")
-            bClose = hiCreateButton(
-              ?name 'VBRMOSRegionHelpBtnClose2
-              ?buttonText "Close"
-              ?callback "VBRMOSRegionReportCloseHelp()")
-            textField = hiCreateMLTextField(
-              ?name 'VBRMOSRegionHelpText2
-              ?value txt
-              ?editable nil
-              ?hasVerticalScrollbar t
-              ?hasHorizontalScrollbar t)
-            scr = when(isCallable('hiGetMaxScreenCoords)
-                    car(errset(hiGetMaxScreenCoords() nil)))
-            scrW = if(and(listp(scr) numberp(car(scr)) car(scr) > 400) car(scr) 1280)
-            scrH = if(and(listp(scr) numberp(cadr(scr)) cadr(scr) > 300) cadr(scr) 800)
-            initW = min(840 max(620 scrW - 96))
-            initH = min(680 max(500 scrH - 64))
-            if(and(isCallable('hiCreateLayoutForm)
-                   isCallable('hiCreateVerticalBoxLayout)
-                   isCallable('hiCreateHorizontalBoxLayout))
-              progn(
-                rowNav = hiCreateHorizontalBoxLayout(
-                  'VBRMOSRegionHelpRowNav2
-                  ?spacing 6
-                  ?items list(
-                    list(bGuide  'stretch 1)
-                    list(bWarn   'stretch 1)
-                    list(bExpr   'stretch 1)
-                    list(bFilter 'stretch 1)
-                    list(bLang   'stretch 1)))
-                rowBot = hiCreateHorizontalBoxLayout(
-                  'VBRMOSRegionHelpRowBot2
-                  ?spacing 6
-                  ?items list(
-                    list(bClose 'stretch 1)))
-                layout = hiCreateVerticalBoxLayout(
-                  'VBRMOSRegionHelpMain2
-                  ?margins list(8 8 8 8)
-                  ?spacing 6
-                  ?items list(
-                    list(rowNav    'stretch 0)
-                    list(textField 'stretch 1)
-                    list(rowBot    'stretch 0)))
-                VBRMOSRegionHelpForm = hiCreateLayoutForm(
-                  'VBRMOSRegionHelpForm2
-                  "MOS DC Region Report - Help & Usage Guide"
-                  layout
-                  ?buttonLayout 'Empty
-                  ?dialogStyle 'modeless
-                  ?initialSize list(initW initH)
-                  ?minSize list(520 340)
-                  ?sizePolicy 'expanding)
-              )
-              progn(
-                VBRMOSRegionHelpForm = hiCreateAppForm(
-                  ?name 'VBRMOSRegionHelpForm2
-                  ?fields list(
-                    list(bGuide    10:8   145:28)
-                    list(bWarn    163:8   145:28)
-                    list(bExpr    316:8   145:28)
-                    list(bFilter  469:8   145:28)
-                    list(bLang    622:8   128:28)
-                    list(textField 10:44  740:440)
-                    list(bClose   320:494 120:28))
-                  ?initialSize list(initW initH)
-                  ?buttonLayout 'Empty
-                  ?dontBlock t)
-                hiSetFormName(VBRMOSRegionHelpForm "MOS DC Region Report - Help & Usage Guide")
-              )
-            )
-            hiDisplayForm(VBRMOSRegionHelpForm)
-            hiSetFormSize(VBRMOSRegionHelpForm list(initW initH))
-            VBRMOSRegionHelpTextField = or(VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2 textField)
-          )
-        )
-        t
-      )
+      VBRMOSRegionReportShowNativeHelp(topic)
     )
   )
 )
