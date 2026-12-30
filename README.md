@@ -38,6 +38,7 @@
 mkdir -p ~/.vbr_mos_region_report/scripts ~/.vbr_mos_region_report/assets
 /bin/cp -f scripts/report_mos_regions.py ~/.vbr_mos_region_report/scripts/
 /bin/cp -f scripts/watch_dc_report.py ~/.vbr_mos_region_report/scripts/
+/bin/cp -f scripts/help_viewer_cn.py ~/.vbr_mos_region_report/scripts/
 /bin/cp -f assets/mos_region.xpm ~/.vbr_mos_region_report/assets/
 /bin/cp -f HELP_CN.md ~/.vbr_mos_region_report/HELP_CN.md
 ```
