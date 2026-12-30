@@ -36,23 +36,12 @@
 
 ## 快速开始
 
-### 1. 部署到本机或公司 Linux EDA 服务器（免 root，仅依赖 Python 3.6+ 标准库）
+### 1. 部署到本机或公司 Linux EDA 服务器（免 root，零硬编码路径，随包移动即用）
 
-**方式 A：个人部署（最省事，无需环境变量）**
-```bash
-mkdir -p ~/.vbr_mos_region_report
-cp -rf /path/to/virtuoso-mos-region-report/* ~/.vbr_mos_region_report/
-```
+下载或解压本仓库到**任意目录**（例如 `/proj/eda/tools/virtuoso-mos-region-report` 或 `~/tools/virtuoso-mos-region-report`），**无需拷贝到 `~/.vbr_mos_region_report/`、无需配置环境变量**：SKILL 脚本在 `load()` 时会自动根据自身所在路径相对定位同包内的 `scripts/`、`assets/` 和 `HELP_CN.md`。
 
-**方式 B：公司团队共享部署（放到公共只读目录，如 `/proj/eda/tools/virtuoso-mos-region-report`）**
-```bash
-# bash / zsh（放在团队启动环境脚本中）
-export VBR_MOS_REGION_SKILL_DIR=/proj/eda/tools/virtuoso-mos-region-report
-
-# csh / tcsh
-setenv VBR_MOS_REGION_SKILL_DIR /proj/eda/tools/virtuoso-mos-region-report
-```
-> 离线内网服务器可先在有网环境下载 Release 压缩包，传到服务器解压即可；启动 Virtuoso 的 shell 需保证 `which python3`（3.6+）与 `which psf`（Cadence 自带）可用。
+> - 启动 Virtuoso 的 shell 需保证 `which python3`（3.6+，仅用标准库）与 `which psf`（Cadence 自带）可用；若服务器 `python3` 不在默认 PATH，可设置 `export VBR_MOS_REGION_PYTHON=/path/to/python3`。
+> - 仅在需要显式覆盖目录（或 Docker FUSE 挂载出现缓存异常）时，才需要可选设置 `VBR_MOS_REGION_SKILL_DIR` 或调用 `VBRMOSRegionSetPackageDir("/path/to/pkg")`。
 
 ### 2. 版本一：CIW 轻量版（零 UI 侵入）
 

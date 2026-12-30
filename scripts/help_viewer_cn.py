@@ -213,7 +213,11 @@ def run_zenity(help_path):
 
 def main():
     ap = argparse.ArgumentParser(description="Show Chinese/English Help Guide for virtuoso-mos-region-report.")
-    ap.add_argument("--help-file", required=True, help="Path to HELP_CN.md")
+    ap.add_argument(
+        "--help-file",
+        default=str(Path(__file__).resolve().parents[1] / "HELP_CN.md"),
+        help="Path to HELP_CN.md (defaults to ../HELP_CN.md relative to this script)",
+    )
     ap.add_argument("--topic", default="guide", choices=["guide", "warn", "expr", "filter"])
     ap.add_argument("--lang", default="zh", choices=["zh", "en"])
     a = ap.parse_args()

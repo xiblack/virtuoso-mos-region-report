@@ -69,18 +69,24 @@ VBRMOSRegionReportHistoryField = nil
 VBRMOSRegionPopupOutDir = nil
 VBRMOSRegionPopupShown = nil
 VBRMOSRegionReportMinimized = nil
+unless(boundp('VBRMOSRegionLoadedFile) VBRMOSRegionLoadedFile = nil)
+unless(boundp('VBRMOSRegionPackageDir) VBRMOSRegionPackageDir = nil)
 
 /* Test real open() readability (not only stat/isFile), because Docker Desktop
  * FUSE mounts can return a cached stat() entry while open() fails with ENOENT.
  * If open() fails on a path, refresh its parent directory via getDirFiles()
  * once before giving up and moving to the next candidate. */
 procedure(VBRMOSRegionParentDir(path)
-  let((parts rev)
-    when(stringp(path)
+  let((isAbs parts rev)
+    when(and(stringp(path) strlen(path) > 0)
+      isAbs = equal(substring(path 1 1) "/")
       parts = parseString(path "/")
       when(length(parts) >= 2
         rev = reverse(cdr(reverse(parts)))
-        strcat("/" buildString(rev "/"))
+        if(isAbs
+          strcat("/" buildString(rev "/"))
+          buildString(rev "/")
+        )
       )
     )
   )
@@ -126,21 +132,146 @@ procedure(VBRMOSRegionFindReadableFile(candidates)
   )
 )
 
-procedure(VBRMOSRegionGetScriptPath(@optional (scriptName "report_mos_regions.py"))
-  let((envDir candidates)
-    envDir = getShellEnvVar("VBR_MOS_REGION_SKILL_DIR")
-    let((homeDir)
-      homeDir = or(car(errset(simplifyFilename("~/.vbr_mos_region_report") nil))
-                   strcat(or(getShellEnvVar("HOME") "/tmp") "/.vbr_mos_region_report"))
-      candidates = list(
-        when(and(stringp(envDir) strlen(envDir) > 0)
-          strcat(envDir "/scripts/" scriptName))
-        strcat(homeDir "/scripts/" scriptName)
-        strcat(getWorkingDir() "/scripts/" scriptName)
+/* Resolve the exact file path currently being load()-ed so relative paths to
+ * scripts/, assets/, and HELP_CN.md automatically follow wherever the package
+ * directory is unpacked or moved. */
+procedure(VBRMOSRegionResolveLoadedFile()
+  let((raw clean spath cand found)
+    raw = when(and(boundp('piport) portp(piport) isCallable('get_filename))
+            car(errset(get_filename(piport) nil)))
+    when(and(stringp(raw) strlen(raw) > 0)
+      when(and(strlen(raw) >= 2 equal(substring(raw 1 1) "\""))
+        raw = substring(raw 2 strlen(raw) - 2)
       )
-      or(VBRMOSRegionFindReadableFile(candidates)
-         strcat(homeDir "/scripts/" scriptName))
+      unless(or(equal(raw "stdin") equal(raw "*stdin*") equal(raw "nil"))
+        clean = or(car(errset(simplifyFilename(raw) nil)) raw)
+        if(VBRMOSRegionFileReadableP(clean)
+          found = clean
+          progn(
+            when(isCallable('getSkillPath)
+              spath = car(errset(getSkillPath() nil))
+              when(listp(spath)
+                foreach(d spath
+                  when(and(null(found) stringp(d) strlen(d) > 0)
+                    cand = or(car(errset(simplifyFilename(strcat(d "/" raw)) nil))
+                              strcat(d "/" raw))
+                    when(VBRMOSRegionFileReadableP(cand)
+                      found = cand
+                    )
+                  )
+                )
+              )
+            )
+            unless(found found = clean)
+          )
+        )
+      )
     )
+    found
+  )
+)
+
+procedure(VBRMOSRegionDetectPackageDir(loadedFile)
+  let((d0 d1 d2 d3 found)
+    when(and(stringp(loadedFile) strlen(loadedFile) > 0)
+      d0 = VBRMOSRegionParentDir(loadedFile)
+      d1 = when(d0 VBRMOSRegionParentDir(d0))
+      d2 = when(d1 VBRMOSRegionParentDir(d1))
+      d3 = when(d2 VBRMOSRegionParentDir(d2))
+      foreach(cand list(d0 d1 d2 d3)
+        when(and(null(found) stringp(cand) strlen(cand) > 0
+                 or(VBRMOSRegionFileReadableP(strcat(cand "/scripts/report_mos_regions.py"))
+                    VBRMOSRegionFileReadableP(strcat(cand "/HELP_CN.md"))
+                    VBRMOSRegionFileReadableP(strcat(cand "/assets/mos_region.xpm"))))
+          found = cand
+        )
+      )
+      or(found d2 d0)
+    )
+  )
+)
+
+procedure(VBRMOSRegionSetPackageDir(dir)
+  let((clean)
+    when(and(stringp(dir) strlen(dir) > 0)
+      clean = or(car(errset(simplifyFilename(dir) nil)) dir)
+      VBRMOSRegionPackageDir = clean
+      printf("[MOS region report] package dir set to: %s\n" clean)
+      clean
+    )
+  )
+)
+
+procedure(VBRMOSRegionCandidateDirs()
+  let((envDir homeDir cwd dirs)
+    envDir = getShellEnvVar("VBR_MOS_REGION_SKILL_DIR")
+    homeDir = or(car(errset(simplifyFilename("~/.vbr_mos_region_report") nil))
+                 strcat(or(getShellEnvVar("HOME") "/tmp") "/.vbr_mos_region_report"))
+    cwd = car(errset(getWorkingDir() nil))
+    dirs = nil
+    /* Priority:
+     * 1. Explicit $VBR_MOS_REGION_SKILL_DIR override (if set)
+     * 2. Auto-detected package root relative to loaded .il file
+     * 3. Current working directory
+     * 4. Optional ~/.vbr_mos_region_report mirror fallback */
+    foreach(d list(
+              when(and(stringp(envDir) strlen(envDir) > 0)
+                or(car(errset(simplifyFilename(envDir) nil)) envDir))
+              VBRMOSRegionPackageDir
+              cwd
+              homeDir
+            )
+      when(and(stringp(d) strlen(d) > 0 not(member(d dirs)))
+        dirs = append1(dirs d)
+      )
+    )
+    dirs
+  )
+)
+
+procedure(VBRMOSRegionGetPythonCmd()
+  let((envPy)
+    envPy = getShellEnvVar("VBR_MOS_REGION_PYTHON")
+    if(and(stringp(envPy) strlen(envPy) > 0)
+      envPy
+      "python3"
+    )
+  )
+)
+
+procedure(VBRMOSRegionGetScriptPath(@optional (scriptName "report_mos_regions.py"))
+  let((dirs candidates fallbackBase)
+    dirs = VBRMOSRegionCandidateDirs()
+    candidates = nil
+    foreach(d dirs
+      candidates = append1(candidates strcat(d "/scripts/" scriptName))
+      candidates = append1(candidates strcat(d "/" scriptName))
+    )
+    fallbackBase = or(VBRMOSRegionPackageDir car(dirs) ".")
+    or(VBRMOSRegionFindReadableFile(candidates)
+       strcat(fallbackBase "/scripts/" scriptName))
+  )
+)
+
+procedure(VBRMOSRegionCheckScriptReadable(script scriptName)
+  if(and(stringp(script) VBRMOSRegionFileReadableP(script))
+    t
+    progn(
+      warn("VBR MOS report: cannot find %s.\n  Resolved path : %L\n  Loaded .il    : %L\n  Package dir   : %L\n  Searched dirs : %L\n  Hint: keep scripts/ alongside versions/ or call VBRMOSRegionSetPackageDir(\"/path/to/pkg\").\n"
+           scriptName script VBRMOSRegionLoadedFile VBRMOSRegionPackageDir
+           VBRMOSRegionCandidateDirs())
+      nil
+    )
+  )
+)
+
+/* Update package root on every load() so moving the package directory works
+ * immediately without editing any path or copying to ~/.vbr_mos_region_report. */
+let((loaded)
+  loaded = VBRMOSRegionResolveLoadedFile()
+  when(and(stringp(loaded) strlen(loaded) > 0)
+    VBRMOSRegionLoadedFile = loaded
+    VBRMOSRegionPackageDir = VBRMOSRegionDetectPackageDir(loaded)
   )
 )
 
@@ -161,7 +292,8 @@ procedure(VBRMOSRegionRunParserCmd(cmd outDir label)
       progn(
         /* Use Cadence's signal-safe IPC subprocess API rather than system(),
          * because Virtuoso's timer/SIGCHLD signals can interrupt system()
-         * with EINTR (-1) before python3 finishes. */
+         * with EINTR (-1) before python3 finishes. Note: ipcBeginProcess
+         * execs directly without a shell, so do not append shell redirection. */
         cid = ipcBeginProcess(cmd)
         outText = ""
         ipcWait(cid)
@@ -195,21 +327,25 @@ procedure(VBRMOSRegionRunParserCmd(cmd outDir label)
 )
 
 procedure(VBRMOSRegionReport(dcopInfo outDir)
-  let((script cmd rc)
+  prog((script pyCmd cmd rc)
     script = VBRMOSRegionGetScriptPath("report_mos_regions.py")
+    unless(VBRMOSRegionCheckScriptReadable(script "report_mos_regions.py")
+      return(nil)
+    )
     unless(isFile(dcopInfo)
       error("VBRMOSRegionReport: dcOpInfo file not found: %s\n" dcopInfo)
     )
     unless(isDir(outDir)
       system(strcat("mkdir -p \"" outDir "\""))
     )
-    cmd = sprintf(nil "python3 \"%s\" \"%s\" -o \"%s\"" script dcopInfo outDir)
+    pyCmd = VBRMOSRegionGetPythonCmd()
+    cmd = sprintf(nil "%s \"%s\" \"%s\" -o \"%s\"" pyCmd script dcopInfo outDir)
     rc = VBRMOSRegionRunParserCmd(cmd outDir dcopInfo)
     printf("[MOS region report] CSV : %s/mos_regions.csv\n" outDir)
     printf("[MOS region report] JSON: %s/mos_regions.json\n" outDir)
     printf("[MOS region report] HTML: %s/mos_regions.html\n" outDir)
     printf("[MOS region report] Filter: HTML opens with region != 2 visible\n")
-    rc == 0
+    return(rc == 0)
   )
 )
 
@@ -218,31 +354,39 @@ procedure(VBRMOSRegionReportFromRun(runDir outDir)
 )
 
 procedure(VBRMOSRegionReportAuto(runRoot outDir)
-  let((script cmd rc cv lib cell)
+  prog((script pyCmd cmd rc cv lib cell)
     script = VBRMOSRegionGetScriptPath("report_mos_regions.py")
+    unless(VBRMOSRegionCheckScriptReadable(script "report_mos_regions.py")
+      return(nil)
+    )
     cv = geGetEditCellView()
     when(cv
       lib = cv~>libName
       cell = cv~>cellName
       printf("[MOS region report] current cellview: %s/%s/%s\n" lib cell cv~>viewName)
     )
-    cmd = sprintf(nil "python3 \"%s\" --run-root \"%s\" -o \"%s\"" script runRoot outDir)
+    pyCmd = VBRMOSRegionGetPythonCmd()
+    cmd = sprintf(nil "%s \"%s\" --run-root \"%s\" -o \"%s\"" pyCmd script runRoot outDir)
     printf("[MOS region report] selecting newest dcOpInfo.info under %s\n" runRoot)
     rc = VBRMOSRegionRunParserCmd(cmd outDir runRoot)
     printf("[MOS region report] report: %s/mos_regions.html\n" outDir)
     /* On a desktop VM, open the report in the default browser if available. */
     system(strcat("(xdg-open \"" outDir "/mos_regions.html\" >/dev/null 2>&1 || open \"" outDir "/mos_regions.html\" >/dev/null 2>&1) &"))
-    rc == 0
+    return(rc == 0)
   )
 )
 
 /* Arm this once before starting ADE/Spectre DC.  The watcher ignores the
  * existing result and opens the report after a new dcOpInfo.info is stable. */
 procedure(VBRMOSRegionReportWatch(runRoot outDir)
-  let((skillDir watcher log cmd rc pidFile proc)
+  prog((skillDir watcher pyCmd log cmd rc pidFile proc)
     watcher = VBRMOSRegionGetScriptPath("watch_dc_report.py")
-    skillDir = VBRMOSRegionParentDir(VBRMOSRegionParentDir(watcher))
-    unless(skillDir skillDir = or(car(errset(simplifyFilename("~/.vbr_mos_region_report") nil)) "/tmp/vbr_mos_region_report"))
+    unless(VBRMOSRegionCheckScriptReadable(watcher "watch_dc_report.py")
+      return(nil)
+    )
+    skillDir = or(VBRMOSRegionParentDir(VBRMOSRegionParentDir(watcher))
+                  VBRMOSRegionPackageDir
+                  car(VBRMOSRegionCandidateDirs()))
     pidFile = strcat(outDir "/.mos_region_watch.pid")
     log = strcat(outDir "/mos_region_watch.log")
     unless(isDir(outDir)
@@ -251,7 +395,8 @@ procedure(VBRMOSRegionReportWatch(runRoot outDir)
     /* Remove only the previous summary marker.  The new DC run must create
      * a fresh summary before the native Virtuoso popup is shown. */
     system(strcat("rm -f \"" outDir "/mos_regions_summary.txt\""))
-    cmd = sprintf(nil "python3 \"%s\" --watch-root \"%s\" --out \"%s\" --skill-dir \"%s\" --pid-file \"%s\"" watcher runRoot outDir skillDir pidFile)
+    pyCmd = VBRMOSRegionGetPythonCmd()
+    cmd = sprintf(nil "%s \"%s\" --watch-root \"%s\" --out \"%s\" --skill-dir \"%s\" --pid-file \"%s\"" pyCmd watcher runRoot outDir skillDir pidFile)
     printf("[MOS region report] arming post-DC popup\n")
     printf("[MOS region report] log: %s\n" log)
     if(isCallable('ipcBeginProcess)
@@ -259,13 +404,14 @@ procedure(VBRMOSRegionReportWatch(runRoot outDir)
         proc = ipcBeginProcess(cmd)
         printf("[MOS region report] watcher started with ipcBeginProcess\n")
         VBRMOSRegionReportPopupArm(outDir)
-        t
+        return(t)
       )
       progn(
         rc = system(strcat("nohup " cmd " > \"" log "\" 2>&1 &"))
         when(rc != 0
           warn("VBRMOSRegionReportWatch: watcher launch returned status %L\n" rc)
         )
+        return(rc == 0)
       )
     )
   )
@@ -1486,8 +1632,11 @@ procedure(VBRMOSRegionReportFromADEL(asiSess @optional (outDir nil))
                        VBRMOSRegionSanitizeToken(designLabel))
     )
     script = VBRMOSRegionGetScriptPath("report_mos_regions.py")
-    cmd = sprintf(nil "python3 \"%s\" \"%s\" --design \"%s\" -o \"%s\""
-                  script dcopInfo designLabel outDir)
+    unless(VBRMOSRegionCheckScriptReadable(script "report_mos_regions.py")
+      return(nil)
+    )
+    cmd = sprintf(nil "%s \"%s\" \"%s\" --design \"%s\" -o \"%s\""
+                  VBRMOSRegionGetPythonCmd() script dcopInfo designLabel outDir)
     printf("[MOS region report] loading ADE L DC result (%s)\n" designLabel)
     rc = VBRMOSRegionRunParserCmd(cmd outDir dcopInfo)
     when(rc != 0
@@ -1537,8 +1686,11 @@ procedure(VBRMOSRegionReportFromADE(@optional (sess nil) (histName nil) (outDir 
                        VBRMOSRegionSanitizeToken(resolvedHist))
     )
     script = VBRMOSRegionGetScriptPath("report_mos_regions.py")
-    cmd = sprintf(nil "python3 \"%s\" --history-dir \"%s\" --history-name \"%s\" --design \"%s\" -o \"%s\""
-                  script histDir resolvedHist designLabel outDir)
+    unless(VBRMOSRegionCheckScriptReadable(script "report_mos_regions.py")
+      return(nil)
+    )
+    cmd = sprintf(nil "%s \"%s\" --history-dir \"%s\" --history-name \"%s\" --design \"%s\" -o \"%s\""
+                  VBRMOSRegionGetPythonCmd() script histDir resolvedHist designLabel outDir)
     when(and(stringp(rdbPath) isFile(rdbPath))
       cmd = sprintf(nil "%s --rdb \"%s\"" cmd rdbPath)
     )
@@ -1841,20 +1993,19 @@ procedure(VBRMOSRegionReportTableChanged(field scope)
  * stays 100% pure ASCII (required by IC 6.1.7 load()) while the GUI Help
  * viewer can display full Chinese instructions seamlessly. */
 procedure(VBRMOSRegionGetHelpCNPath()
-  let((envDir homeDir scriptPath scriptDir repoDir)
-    envDir = getShellEnvVar("VBR_MOS_REGION_SKILL_DIR")
-    homeDir = or(car(errset(simplifyFilename("~/.vbr_mos_region_report") nil))
-                 strcat(or(getShellEnvVar("HOME") "/tmp") "/.vbr_mos_region_report"))
+  let((dirs scriptPath scriptDir repoDir candidates)
+    dirs = VBRMOSRegionCandidateDirs()
     scriptPath = car(errset(VBRMOSRegionGetScriptPath("report_mos_regions.py") nil))
     scriptDir = when(stringp(scriptPath) VBRMOSRegionParentDir(scriptPath))
     repoDir = when(stringp(scriptDir) VBRMOSRegionParentDir(scriptDir))
-    VBRMOSRegionFindReadableFile(list(
-      when(and(stringp(envDir) strlen(envDir) > 0)
-        strcat(envDir "/HELP_CN.md"))
-      strcat(homeDir "/HELP_CN.md")
-      when(stringp(repoDir)
-        strcat(repoDir "/HELP_CN.md"))
-    ))
+    candidates = nil
+    foreach(d dirs
+      candidates = append1(candidates strcat(d "/HELP_CN.md"))
+    )
+    when(and(stringp(repoDir) strlen(repoDir) > 0)
+      candidates = append1(candidates strcat(repoDir "/HELP_CN.md"))
+    )
+    VBRMOSRegionFindReadableFile(candidates)
   )
 )
 
@@ -2086,8 +2237,8 @@ procedure(VBRMOSRegionReportLaunchGTKHelp(topic lang)
         when(and(VBRMOSRegionHelpProc isCallable('ipcKillProcess))
           errset(ipcKillProcess(VBRMOSRegionHelpProc) nil)
         )
-        cmd = sprintf(nil "python3 \"%s\" --help-file \"%s\" --topic \"%s\" --lang \"%s\""
-                      viewer helpFile topic lang)
+        cmd = sprintf(nil "%s \"%s\" --help-file \"%s\" --topic \"%s\" --lang \"%s\""
+                      VBRMOSRegionGetPythonCmd() viewer helpFile topic lang)
         proc = car(errset(ipcBeginProcess(cmd) nil))
         when(proc
           VBRMOSRegionHelpProc = proc
@@ -2729,21 +2880,26 @@ procedure(VBRMOSRegionReportOpen(@optional (outDir nil))
 )
 
 procedure(VBRMOSRegionReportHelp()
-  printf("\n=== Virtuoso MOS DC Region Report (CIW Edition) ===\n")
-  printf("  VBRMOSRegionReportOpen()                         ; Auto-load active ADE/Maestro/ADE L or restore window\n")
-  printf("  VBRMOSRegionReportFromADE()                      ; Load selected/latest ADE XL or Maestro history\n")
-  printf("  VBRMOSRegionReportFromADE(sess histName)         ; Load specific ADE XL/Maestro session & history\n")
-  printf("  VBRMOSRegionReport(dcopInfo outDir)              ; Parse a single dcOpInfo.info (ASCII or binary PSF)\n")
-  printf("  VBRMOSRegionReportFromRun(runDir outDir)         ; Parse <runDir>/run.raw/dcOpInfo.info\n")
-  printf("  VBRMOSRegionReportAuto(runRoot outDir)           ; Parse newest dcOpInfo.info under <runRoot>\n")
-  printf("  VBRMOSRegionReportShowTable(outDir)              ; Open adaptive table from existing <outDir>/mos_regions.csv\n")
-  printf("  VBRMOSRegionSetMarginRule(rule op val [expr])    ; Set custom saturation WARN rule/threshold/expression\n")
-  printf("  VBRMOSRegionReportOpenPath(\"I_DUT.I_EA.M6\")     ; Open & highlight a MOS instance in schematic\n")
-  printf("  VBRMOSRegionReportShowHidden()                   ; Restore minimized report window\n")
-  printf("  VBRMOSRegionReportShowHelp(\"guide\")              ; Open built-in GUI Help & Usage Guide\n")
-  printf("  VBRMOSRegionReportWatch(runRoot outDir)          ; Arm post-DC watcher (stop: VBRMOSRegionReportStopWatch)\n")
-  printf("===================================================\n")
-  t
+  let((script)
+    script = VBRMOSRegionGetScriptPath("report_mos_regions.py")
+    printf("\n=== Virtuoso MOS DC Region Report (CIW Edition) ===\n")
+    printf("  Package   : %s\n" or(VBRMOSRegionPackageDir "(auto-detect failed; use VBRMOSRegionSetPackageDir)"))
+    printf("  Parser    : %s (%s)\n" script if(VBRMOSRegionFileReadableP(script) "OK" "NOT FOUND"))
+    printf("  VBRMOSRegionReportOpen()                         ; Auto-load active ADE/Maestro/ADE L or restore window\n")
+    printf("  VBRMOSRegionReportFromADE()                      ; Load selected/latest ADE XL or Maestro history\n")
+    printf("  VBRMOSRegionReportFromADE(sess histName)         ; Load specific ADE XL/Maestro session & history\n")
+    printf("  VBRMOSRegionReport(dcopInfo outDir)              ; Parse a single dcOpInfo.info (ASCII or binary PSF)\n")
+    printf("  VBRMOSRegionReportFromRun(runDir outDir)         ; Parse <runDir>/run.raw/dcOpInfo.info\n")
+    printf("  VBRMOSRegionReportAuto(runRoot outDir)           ; Parse newest dcOpInfo.info under <runRoot>\n")
+    printf("  VBRMOSRegionReportShowTable(outDir)              ; Open adaptive table from existing <outDir>/mos_regions.csv\n")
+    printf("  VBRMOSRegionSetMarginRule(rule op val [expr])    ; Set custom saturation WARN rule/threshold/expression\n")
+    printf("  VBRMOSRegionReportOpenPath(\"I_DUT.I_EA.M6\")     ; Open & highlight a MOS instance in schematic\n")
+    printf("  VBRMOSRegionReportShowHidden()                   ; Restore minimized report window\n")
+    printf("  VBRMOSRegionReportShowHelp(\"guide\")              ; Open built-in GUI Help & Usage Guide\n")
+    printf("  VBRMOSRegionReportWatch(runRoot outDir)          ; Arm post-DC watcher (stop: VBRMOSRegionReportStopWatch)\n")
+    printf("===================================================\n")
+    t
+  )
 )
 
 /* CIW-only load message (no toolbars, timers, or menu hooks installed). */

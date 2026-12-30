@@ -55,35 +55,23 @@ virtuoso-mos-region-report/
 - **Python 3**：容器或 Linux 服务器内需有 `python3`（兼容 **Python 3.6+**，仅依赖标准库 `sqlite3` / `csv` / `json` / `subprocess` 等，无需安装第三方包）。
 - **Cadence `psf` 命令**：位于 `PATH`（如 `$CDSHOME/bin/psf`），用于自动将 ADE XL / Maestro 默认输出的二进制 PSF 转为 ASCII 解析。
 
-### 3.3 安装部署指南（公司 Linux EDA 服务器 & Docker / 共享目录）
+### 3.3 安装部署指南（随包相对路径自动定位，支持任意目录直接加载）
 
 本工具**无需 `root` 权限**、**无需安装第三方 Python 包**、对电路与仿真结果**完全只读**。
 
-#### 方式 A：个人部署（推荐，无需设置环境变量）
-将仓库完整复制到用户本地目录 `~/.vbr_mos_region_report/`（工具默认自动查找此目录；在 Docker Desktop FUSE 等共享挂载环境下也可彻底避免宿主机覆盖文件后的 `ENOENT` dentry 缓存问题）：
+#### 默认用法（零配置，解压到任意目录即用）
+将整个仓库目录放到任意位置（个人目录或公司公共只读目录均可，保持 `versions/`、`scripts/`、`assets/`、`HELP_CN.md` 在同一包目录内），直接在 Virtuoso CIW 或 `~/.cdsinit` 中 `load("<任意路径>/versions/ui/virtuoso_mos_region_report_ui.il")`（或 `ciw` 版）即可。
 
-```bash
-mkdir -p ~/.vbr_mos_region_report
-/bin/cp -rf <skill_dir>/* ~/.vbr_mos_region_report/
-```
+加载时脚本会自动通过 `get_filename(piport)` 识别当前 `.il` 所在位置，并按以下优先级相对定位 `scripts/`、`assets/` 和 `HELP_CN.md`（使用真实 `infile()` 打开校验而非仅 `stat`）：
+1. 环境变量 `$VBR_MOS_REGION_SKILL_DIR`（若显式配置，可用于强制覆盖）；
+2. **当前 `load()` 的 `.il` 所属包根目录**（自动向上兼容 `./`、`../`、`../../`，跟随下载包任意移动）；
+3. 当前工作目录 `getWorkingDir()`；
+4. 可选本地镜像 `~/.vbr_mos_region_report/`（仅在 Docker Desktop FUSE 共享挂载出现缓存 `ENOENT` 时作为镜像兜底）。
 
-#### 方式 B：公司团队共享部署（公共只读目录）
-将仓库放到公司公共只读路径（例如 `/proj/eda/tools/virtuoso-mos-region-report`，权限 `chmod -R a+rX`），在团队环境配置中设置 `VBR_MOS_REGION_SKILL_DIR`：
-
-```bash
-# bash / zsh
-export VBR_MOS_REGION_SKILL_DIR=/proj/eda/tools/virtuoso-mos-region-report
-
-# csh / tcsh
-setenv VBR_MOS_REGION_SKILL_DIR /proj/eda/tools/virtuoso-mos-region-report
-```
-
-> **离线内网服务器提示**：在有网电脑下载仓库压缩包传至公司服务器解压即可；启动 Virtuoso 的 shell 需保证 `which python3`（3.6+）和 `which psf` 可用（如老 RHEL 服务器需先 `module load python/3.x`）。若服务器未安装 GTK3（`python3-gobject`）或中文字体，可用 `VBRMOSRegionReportShowHelp("expr" "en")` 打开原生英文帮助窗口，或直接查看输出目录的 `mos_regions.html` 与仓库内的 `HELP_CN.md`。
-
-SKILL 脚本查找解析器、中文帮助与图标的优先级如下（使用真实 `infile()` 打开校验而非仅 `stat`）：
-1. 环境变量 `$VBR_MOS_REGION_SKILL_DIR` 对应子路径（若已配置）；
-2. 本地目录 `~/.vbr_mos_region_report/`；
-3. 当前工作目录 `<cwd>/scripts/`。
+> **公司 Linux 服务器补充提示**：
+> - 离线内网服务器直接上传解压压缩包即可；启动 Virtuoso 的 shell 需保证 `which python3`（3.6+）和 `which psf` 可用（如老 RHEL 服务器需先 `module load python/3.x`，或通过 `export VBR_MOS_REGION_PYTHON=/path/to/python3` 指定 Python 3 路径）；
+> - 如只拷贝了单个 `.il` 而未带 `scripts/`，可在 CIW 调用 `VBRMOSRegionSetPackageDir("/path/to/virtuoso-mos-region-report")` 指定包目录；
+> - 若服务器未安装 GTK3（`python3-gobject`）或中文字体，可用 `VBRMOSRegionReportShowHelp("expr" "en")` 打开原生英文帮助窗口，或查看 `mos_regions.html` / `HELP_CN.md`。
 
 ### 3.4 配置开机自动加载（可选）
 

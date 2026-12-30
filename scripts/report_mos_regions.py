@@ -659,7 +659,7 @@ def write_outputs(
         "status",
         "mos_type",
     ]
-    with (out / "mos_regions.csv").open("w", newline="\n") as f:
+    with (out / "mos_regions.csv").open("w", encoding="utf-8", newline="\n") as f:
         w = csv.DictWriter(f, fieldnames=keys, lineterminator="\n")
         w.writeheader()
         w.writerows({k: fmt(r.get(k)) for k in keys} for r in rows)
@@ -687,7 +687,8 @@ def write_outputs(
         "records": rows,
     }
     (out / "mos_regions.json").write_text(
-        json.dumps(json_safe(meta), indent=2, allow_nan=False)
+        json.dumps(json_safe(meta), indent=2, allow_nan=False),
+        encoding="utf-8",
     )
 
     title_suffix = " - ".join(x for x in (design, history_name) if x)
@@ -863,7 +864,7 @@ def write_outputs(
         "document.getElementById('summary').innerHTML='Showing <b>'+shown+'</b> rows | FLAG: <b>'+fCnt+'</b> | WARN: <b>'+wCnt+'</b>'+(exprErr?' | <b style=\"color:#b91c1c\">Custom [invalid expr]</b>':'')+' (SI scientific notation, |abs| rules)';}"
         "applyAll();</script>"
     )
-    (out / "mos_regions.html").write_text(head)
+    (out / "mos_regions.html").write_text(head, encoding="utf-8")
 
     c_preview = ", ".join(corners[:8]) + ("..." if len(corners) > 8 else "")
     lines = [
@@ -905,7 +906,7 @@ def write_outputs(
         )
     if len(bad) > 40 or len(warns) > 40:
         lines.append("... (more FLAG/WARN rows in CSV/HTML/Virtuoso table)")
-    (out / "mos_regions_summary.txt").write_text("\n".join(lines) + "\n")
+    (out / "mos_regions_summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lines
 
 
