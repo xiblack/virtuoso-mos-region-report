@@ -19,6 +19,8 @@
  * is reloaded, and clearing the handles disconnects its buttons from the
  * selected table row. */
 unless(boundp('VBRMOSRegionReportForm) VBRMOSRegionReportForm = nil)
+unless(boundp('VBRMOSRegionHelpForm) VBRMOSRegionHelpForm = nil)
+VBRMOSRegionHelpTextField = nil
 unless(boundp('VBRMOSRegionReportFilterForm) VBRMOSRegionReportFilterForm = nil)
 unless(boundp('VBRMOSRegionReportTable) VBRMOSRegionReportTable = nil)
 unless(boundp('VBRMOSRegionReportRows) VBRMOSRegionReportRows = nil)
@@ -27,9 +29,20 @@ unless(boundp('VBRMOSRegionReportSelectedRow) VBRMOSRegionReportSelectedRow = ni
 VBRMOSRegionReportCornerField = nil
 VBRMOSRegionReportStatusField = nil
 VBRMOSRegionReportHierarchyField = nil
+VBRMOSRegionReportExcludeField = nil
+VBRMOSRegionReportRuleField = nil
+VBRMOSRegionReportOpField = nil
+VBRMOSRegionReportMarginField = nil
+VBRMOSRegionReportExprField = nil
 VBRMOSRegionReportModelField = nil
 VBRMOSRegionReportRegionField = nil
 VBRMOSRegionReportSummaryLabel = nil
+unless(boundp('VBRMOSRegionReportMarginRule) VBRMOSRegionReportMarginRule = "Vds-Vdsat(V)[N+/P-]")
+unless(boundp('VBRMOSRegionReportMarginOp) VBRMOSRegionReportMarginOp = "<")
+unless(boundp('VBRMOSRegionReportMarginMV) VBRMOSRegionReportMarginMV = 0.05)
+unless(boundp('VBRMOSRegionReportMarginExpr) VBRMOSRegionReportMarginExpr = "")
+VBRMOSRegionReportMarginErr = nil
+VBRMOSRegionSuppressFilterCB = nil
 VBRMOSRegionReportScopeField = nil
 VBRMOSRegionReportCellField = nil
 VBRMOSRegionReportCellModeField = nil
@@ -271,31 +284,375 @@ procedure(VBRMOSRegionReportWatch(runRoot outDir)
   )
 )
 
+/* Customizable saturation margin judgment engine.
+ * Supports built-in preset rules (|Vds|-|Vdsat|(mV), |Vds|/|Vdsat|,
+ * |Vds|-|Vov|(mV), |Vgs|-|Vth|(mV), gm/Id(1/V)), selectable operator
+ * (<, <=, >, >=), custom threshold value, and safe Custom expressions
+ * (numeric or boolean) evaluated against each device's DC operating point. */
+procedure(VBRMOSRegionReportRealNumP(x)
+  and(or(fixp(x) floatp(x))
+      equal(x x)
+      abs(x) < 1e300)
+)
+
+procedure(VBRMOSRegionReportSafeAtof(val @optional (fallback 0.0))
+  let((trimmed parsed)
+    trimmed = if(stringp(val) then buildString(parseString(val " \t\r\n") "") else "")
+    if(strlen(trimmed) > 0
+      progn(
+        parsed = car(errset(atof(trimmed) nil))
+        if(VBRMOSRegionReportRealNumP(parsed) then float(parsed) else float(fallback))
+      )
+      float(fallback)
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportParseMarginMV(val fallback)
+  VBRMOSRegionReportSafeAtof(val fallback)
+)
+
+/* Split a CSV line on ',' while preserving empty fields (unlike parseString).
+ * Prevents column shifts on top-level MOS devices with empty hierarchy ("M1,,M1,..."). */
+procedure(VBRMOSRegionReportSplitCSVLine(line)
+  let((clean n i start ch out)
+    clean = if(stringp(line) then line else "")
+    while(and(strlen(clean) > 0
+              or(equal(substring(clean strlen(clean) 1) "\n")
+                 equal(substring(clean strlen(clean) 1) "\r")))
+      clean = substring(clean 1 strlen(clean) - 1)
+    )
+    n = strlen(clean)
+    out = nil
+    start = 1
+    for(i 1 n
+      ch = substring(clean i 1)
+      when(equal(ch ",")
+        out = cons(if(i > start then substring(clean start i - start) else "") out)
+        start = i + 1
+      )
+    )
+    out = cons(if(start <= n then substring(clean start n - start + 1) else "") out)
+    reverse(out)
+  )
+)
+
+procedure(VBRMOSRegionReportCompare(metric op thresh)
+  and(VBRMOSRegionReportRealNumP(metric) VBRMOSRegionReportRealNumP(thresh)
+    cond(
+      (equal(op "<")  metric < thresh)
+      (equal(op "<=") metric <= thresh)
+      (equal(op ">")  metric > thresh)
+      (equal(op ">=") metric >= thresh)
+      (t metric < thresh)
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportNormalizeExpr(expr)
+  let((s)
+    s = if(stringp(expr) then strcat(" " lowerCase(expr) " ") else "")
+    /* Protect logical OR '||' before translating '|x|' to 'abs(x)'. */
+    rexCompile("||")
+    while(rexExecute(s) s = rexReplace(s " __or__ " 0))
+    rexCompile("|\\([^|][^|]*\\)|")
+    while(rexExecute(s) s = rexReplace(s " abs(\\1) " 0))
+    rexCompile("__or__")
+    while(rexExecute(s) s = rexReplace(s " || " 0))
+    rexCompile("[ \t]and[ \t]")
+    while(rexExecute(s) s = rexReplace(s " && " 0))
+    rexCompile("[ \t]or[ \t]")
+    while(rexExecute(s) s = rexReplace(s " || " 0))
+    rexCompile("[ \t]not[ \t]")
+    while(rexExecute(s) s = rexReplace(s " ! " 0))
+    rexCompile("([ \t]*not[ \t]")
+    while(rexExecute(s) s = rexReplace(s "(! " 0))
+    s
+  )
+)
+
+/* Classify MOS polarity ("PMOS" or "NMOS") so all saturation margin checks
+ * strictly respect Spectre's NMOS (+) vs PMOS (-) terminal voltage signs. */
+procedure(VBRMOSRegionReportDetectMosType(model path vth vdsat ids)
+  let((m parts leaf)
+    m = lowerCase(if(stringp(model) then model else ""))
+    parts = parseString(if(stringp(path) then path else "") ".")
+    leaf = lowerCase(if(parts then car(last(parts)) else ""))
+    cond(
+      (or(nindex(m "pmos") nindex(m "pfet") nindex(m "pch")
+          rexMatchp("^p[0-9_]" m)
+          rexMatchp("^psvt" m) rexMatchp("^plvt" m) rexMatchp("^phvt" m)
+          rexMatchp("^pulvt" m) rexMatchp("^prvt" m) rexMatchp("^pio" m)
+          rexMatchp("^phv" m) rexMatchp("^plv" m) rexMatchp("^pcore" m))
+        "PMOS"
+      )
+      (or(nindex(m "nmos") nindex(m "nfet") nindex(m "nch")
+          rexMatchp("^n[0-9_]" m)
+          rexMatchp("^nsvt" m) rexMatchp("^nlvt" m) rexMatchp("^nhvt" m)
+          rexMatchp("^nulvt" m) rexMatchp("^nrvt" m) rexMatchp("^nio" m)
+          rexMatchp("^nhv" m) rexMatchp("^nlv" m) rexMatchp("^ncore" m)
+          rexMatchp("^nat" m))
+        "NMOS"
+      )
+      (or(equal(leaf "mp") rexMatchp("^mp[0-9_]" leaf))
+        "PMOS"
+      )
+      (or(equal(leaf "mn") rexMatchp("^mn[0-9_]" leaf))
+        "NMOS"
+      )
+      (and(numberp(vth) abs(vth) > 1e-6)
+        if(vth < 0.0 "PMOS" "NMOS")
+      )
+      (and(numberp(vdsat) abs(vdsat) > 1e-6)
+        if(vdsat < 0.0 "PMOS" "NMOS")
+      )
+      (and(numberp(ids) abs(ids) > 1e-15)
+        if(ids < 0.0 "PMOS" "NMOS")
+      )
+      (t "NMOS")
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportSafeASTP(node)
+  let((allowedOps allowedVars ok)
+    allowedOps = '(plus difference times quotient expt minus abs min max sqrt
+                   lessp leqp greaterp geqp equal nequal and or not null)
+    allowedVars = '(vds vdsat vgs vth vov
+                    vds_eff vdsat_eff vgs_eff vth_eff
+                    pol sign nmos pmos is_nmos is_pmos
+                    ids id gm gds gmoverid region
+                    margin ratio thresh t nil)
+    cond(
+      (numberp(node) t)
+      (symbolp(node) not(null(member(node allowedVars))))
+      (listp(node)
+        if(and(not(null(node)) member(car(node) allowedOps))
+          progn(
+            ok = t
+            foreach(arg cdr(node)
+              unless(VBRMOSRegionReportSafeASTP(arg)
+                ok = nil
+              )
+            )
+            ok
+          )
+          nil
+        )
+      )
+      (t nil)
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportCompileExpr(expr)
+  let((norm parsed forms)
+    norm = VBRMOSRegionReportNormalizeExpr(expr)
+    if(equal(buildString(parseString(norm " \t\r\n") "") "")
+      list(nil nil)
+      progn(
+        parsed = errset(linereadstring(norm) nil)
+        forms = when(parsed car(parsed))
+        if(and(listp(forms) equal(length(forms) 1) VBRMOSRegionReportSafeASTP(car(forms)))
+          list(t car(forms))
+          list(nil "err")
+        )
+      )
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportEvalRowRule(row rule op thresh compiledAst)
+  let((mosType pmos nmos is_pmos is_nmos pol sign reg ids id
+       vgs vds vth vdsat vgs_eff vds_eff vth_eff vdsat_eff
+       vov margin ratio gm gds gmoverid metric isWarn res val status)
+    mosType = nth(4 row)
+    pmos = equal(mosType "PMOS")
+    nmos = not(pmos)
+    is_pmos = if(pmos 1 0)
+    is_nmos = if(nmos 1 0)
+    pol = if(pmos -1.0 1.0)
+    sign = pol
+    reg = nth(5 row)
+    ids = nth(7 row)
+    id = ids
+    vgs = float(nth(8 row))
+    vds = float(nth(9 row))
+    vth = float(nth(10 row))
+    vdsat = float(nth(11 row))
+    vgs_eff = pol * vgs
+    vds_eff = pol * vds
+    vth_eff = pol * vth
+    vdsat_eff = pol * vdsat
+    gm = nth(12 row)
+    gds = nth(13 row)
+    gmoverid = nth(14 row)
+    /* Signed polarity-aware overdrive and saturation headroom (SI Volts):
+     *   NMOS (pol=+1): margin = Vds - Vdsat,  Vov = Vgs - Vth
+     *   PMOS (pol=-1): margin = Vdsat - Vds = (-Vds) - (-Vdsat), Vov = Vth - Vgs */
+    vov = vgs_eff - vth_eff
+    margin = vds_eff - vdsat_eff
+    ratio = if(vdsat_eff > 1e-12
+              vds_eff / vdsat_eff
+              if(vds_eff >= 0.0 999.0 -999.0))
+    metric = margin
+    isWarn = nil
+    cond(
+      (or(equal(rule "Vds-Vdsat(V)[N+/P-]") equal(rule "Vds-Vdsat(mV)[N+/P-]") equal(rule "|Vds|-|Vdsat|(mV)"))
+        metric = margin
+        isWarn = VBRMOSRegionReportCompare(metric op thresh)
+      )
+      (or(equal(rule "Vds-Vov(V)[N+/P-]") equal(rule "Vds-Vov(mV)[N+/P-]") equal(rule "|Vds|-|Vov|(mV)"))
+        metric = vds_eff - vov
+        isWarn = VBRMOSRegionReportCompare(metric op thresh)
+      )
+      (or(equal(rule "Vgs-Vth(V)[N+/P-]") equal(rule "Vgs-Vth(mV)[N+/P-]") equal(rule "|Vgs|-|Vth|(mV)"))
+        metric = vov
+        isWarn = VBRMOSRegionReportCompare(metric op thresh)
+      )
+      (or(equal(rule "Vds/Vdsat[N+/P-]") equal(rule "|Vds|/|Vdsat|"))
+        metric = ratio
+        isWarn = VBRMOSRegionReportCompare(metric op thresh)
+      )
+      (equal(rule "gm/Id(1/V)")
+        metric = gmoverid
+        isWarn = VBRMOSRegionReportCompare(metric op thresh)
+      )
+      (equal(rule "Custom")
+        when(compiledAst
+          res = errset(eval(compiledAst) nil)
+          when(res
+            val = car(res)
+            if(VBRMOSRegionReportRealNumP(val)
+              progn(
+                metric = float(val)
+                isWarn = VBRMOSRegionReportCompare(metric op thresh)
+              )
+              if(or(equal(val t) null(val))
+                progn(
+                  metric = margin
+                  isWarn = not(null(val))
+                )
+                progn(
+                  metric = margin
+                  isWarn = nil
+                )
+              )
+            )
+          )
+        )
+      )
+      (t
+        metric = margin
+        isWarn = VBRMOSRegionReportCompare(metric op thresh)
+      )
+    )
+    status = if(not(equal(reg 2)) "FLAG" if(isWarn "WARN" "OK"))
+    list(status float(metric))
+  )
+)
+
+procedure(VBRMOSRegionReportRuleDesc(rule op thresh expr @optional (errFlag nil))
+  let((trimmed hasCmp)
+    trimmed = if(stringp(expr) then buildString(parseString(expr "\r\n") "") else "")
+    cond(
+      (and(equal(rule "Custom") errFlag)
+        "Custom [invalid expr]"
+      )
+      (and(equal(rule "Custom") strlen(buildString(parseString(trimmed " \t") "")) > 0)
+        hasCmp = or(nindex(trimmed "<") nindex(trimmed ">")
+                    nindex(trimmed "==") nindex(trimmed "!=")
+                    nindex(trimmed "&&") nindex(trimmed "||")
+                    nindex(lowerCase(trimmed) " and ")
+                    nindex(lowerCase(trimmed) " or "))
+        if(hasCmp
+          sprintf(nil "Custom: %s" trimmed)
+          sprintf(nil "Custom(%s) %s %.3e" trimmed op float(thresh))
+        )
+      )
+      (t
+        sprintf(nil "%s %s %.3e" rule op float(thresh))
+      )
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportRecomputeMargins(rows @optional (rule nil) (op nil) (thresh nil) (expr nil))
+  let((rRule rOp rThresh rExpr compiled compiledAst out evalRes st met)
+    rRule = if(stringp(rule) then rule else or(VBRMOSRegionReportMarginRule "Vds-Vdsat(V)[N+/P-]"))
+    rOp = if(stringp(op) then op else or(VBRMOSRegionReportMarginOp "<"))
+    rThresh = if(numberp(thresh) then float(thresh)
+                else if(numberp(VBRMOSRegionReportMarginMV) then float(VBRMOSRegionReportMarginMV) else 0.05))
+    rExpr = if(stringp(expr) then expr else or(VBRMOSRegionReportMarginExpr ""))
+    VBRMOSRegionReportMarginErr = nil
+    compiledAst = nil
+    when(equal(rRule "Custom")
+      compiled = VBRMOSRegionReportCompileExpr(rExpr)
+      if(car(compiled)
+        compiledAst = cadr(compiled)
+        when(cadr(compiled)
+          VBRMOSRegionReportMarginErr = t
+        )
+      )
+    )
+    out = nil
+    foreach(r rows
+      evalRes = VBRMOSRegionReportEvalRowRule(r rRule rOp rThresh compiledAst)
+      st = car(evalRes)
+      met = cadr(evalRes)
+      out = cons(list(st nth(1 r) nth(2 r) nth(3 r) nth(4 r) nth(5 r) met
+                      nth(7 r) nth(8 r) nth(9 r) nth(10 r) nth(11 r)
+                      nth(12 r) nth(13 r) nth(14 r)) out)
+    )
+    reverse(out)
+  )
+)
+
 /* Read the CSV produced by report_mos_regions.py and build a native Virtuoso
- * report form.  Corner is deliberately the second column so it is immediately
- * visible next to the pass/fail status. */
+ * report form.  All electrical columns use unified SI scientific notation and
+ * every row carries NMOS/PMOS polarity for sign-aware saturation checks. */
 procedure(VBRMOSRegionReportReadRows(csvFile)
-  let((port line fields rows region flag corner)
+  let((port line fields rows regInt idsVal vgsVal vdsVal vthVal vdsatVal
+       mosType pol marginV corner csvType)
     rows = nil
     port = infile(csvFile)
     when(port
       gets(line port) /* header */
       while(gets(line port)
-        fields = parseString(line ",\r\n")
+        fields = VBRMOSRegionReportSplitCSVLine(line)
         when(length(fields) >= 14
-          region = nth(4 fields)
-          flag = if(atoi(region) == 2 then "OK" else "FLAG")
-          corner = if(length(fields) >= 15 then nth(14 fields) else "nominal")
-          rows = cons(list(flag corner nth(0 fields) nth(3 fields) atoi(region)
-                            atof(nth(5 fields)) atof(nth(6 fields))
-                            atof(nth(7 fields)) atof(nth(9 fields))
-                            atof(nth(11 fields)) atof(nth(12 fields))
-                            atof(nth(13 fields))) rows)
+          regInt = atoi(nth(4 fields))
+          unless(fixp(regInt) regInt = -1)
+          idsVal = VBRMOSRegionReportSafeAtof(nth(5 fields) 0.0)
+          vgsVal = VBRMOSRegionReportSafeAtof(nth(6 fields) 0.0)
+          vdsVal = VBRMOSRegionReportSafeAtof(nth(7 fields) 0.0)
+          vthVal = VBRMOSRegionReportSafeAtof(nth(9 fields) 0.0)
+          vdsatVal = VBRMOSRegionReportSafeAtof(nth(10 fields) 0.0)
+          csvType = if(length(fields) >= 18 then nth(17 fields) else "")
+          mosType = if(or(equal(csvType "PMOS") equal(csvType "NMOS"))
+                      csvType
+                      VBRMOSRegionReportDetectMosType(nth(3 fields) nth(0 fields) vthVal vdsatVal idsVal))
+          pol = if(equal(mosType "PMOS") -1.0 1.0)
+          marginV = pol * (vdsVal - vdsatVal)
+          corner = if(and(length(fields) >= 15 strlen(nth(14 fields)) > 0)
+                     nth(14 fields)
+                     "nominal")
+          rows = cons(list("OK" corner nth(0 fields) nth(3 fields) mosType regInt
+                            marginV
+                            idsVal vgsVal vdsVal vthVal vdsatVal
+                            VBRMOSRegionReportSafeAtof(nth(11 fields) 0.0)
+                            VBRMOSRegionReportSafeAtof(nth(12 fields) 0.0)
+                            VBRMOSRegionReportSafeAtof(nth(13 fields) 0.0)) rows)
         )
       )
       close(port)
     )
-    reverse(rows)
+    VBRMOSRegionReportRecomputeMargins(
+      reverse(rows)
+      VBRMOSRegionReportMarginRule
+      VBRMOSRegionReportMarginOp
+      VBRMOSRegionReportMarginMV
+      VBRMOSRegionReportMarginExpr)
   )
 )
 
@@ -329,13 +686,12 @@ procedure(VBRMOSRegionReportUniqueStrings(rows index)
   )
 )
 
-procedure(VBRMOSRegionReportTextMatches(text query)
+procedure(VBRMOSRegionReportTextContainsAny(text query)
   let((trimmed tokens matched lowText lowTok)
     trimmed = if(stringp(query) then query else "")
-    /* Trim whitespace by splitting on spaces/commas; empty query matches all. */
-    tokens = parseString(trimmed ", \t")
+    tokens = parseString(trimmed ",; \t")
     if(null(tokens)
-      t
+      nil
       progn(
         lowText = lowerCase(if(stringp(text) then text else sprintf(nil "%L" text)))
         matched = nil
@@ -351,13 +707,30 @@ procedure(VBRMOSRegionReportTextMatches(text query)
   )
 )
 
+procedure(VBRMOSRegionReportTextMatches(text query)
+  let((trimmed tokens)
+    trimmed = if(stringp(query) then query else "")
+    /* Empty include query matches all; non-empty matches if any token matches. */
+    tokens = parseString(trimmed ",; \t")
+    if(null(tokens)
+      t
+      VBRMOSRegionReportTextContainsAny(text query)
+    )
+  )
+)
+
 procedure(VBRMOSRegionReportRowMatches(row status hierarchy model region corner
-                                       @optional (scope nil) (cellMode "All cells") (selectedCells nil))
+                                       @optional (exclude "") (scope nil)
+                                       (cellMode "All cells") (selectedCells nil))
   and(
-    or(equal(status "") equal(status "All") equal(status nth(0 row)))
+    or(equal(status "") equal(status "All")
+       and(equal(status "FLAG+WARN")
+           or(equal(nth(0 row) "FLAG") equal(nth(0 row) "WARN")))
+       equal(status nth(0 row)))
     or(equal(hierarchy "") VBRMOSRegionReportTextMatches(nth(2 row) hierarchy))
+    or(equal(exclude "") not(VBRMOSRegionReportTextContainsAny(nth(2 row) exclude)))
     or(equal(model "") equal(model "All") equal(model nth(3 row)))
-    or(equal(region "") equal(region "All") equal(region sprintf(nil "%L" nth(4 row))))
+    or(equal(region "") equal(region "All") equal(region sprintf(nil "%L" nth(5 row))))
     or(equal(corner "All corners") equal(corner "") equal(corner "All")
        equal(corner nth(1 row)))
     or(equal(scope nil) equal(scope "")
@@ -372,12 +745,19 @@ procedure(VBRMOSRegionReportRowMatches(row status hierarchy model region corner
 
 /* Clickable sort headers are implemented below with the report form. */
 procedure(VBRMOSRegionReportRowBefore(a b)
-  let((va vb)
-    va = sprintf(nil "%L" nth(VBRMOSRegionReportSortColumn a))
-    vb = sprintf(nil "%L" nth(VBRMOSRegionReportSortColumn b))
-    if(VBRMOSRegionReportSortAscending
-      strcmp(va vb) < 0
-      strcmp(va vb) > 0)
+  let((va vb sa sb)
+    va = nth(VBRMOSRegionReportSortColumn a)
+    vb = nth(VBRMOSRegionReportSortColumn b)
+    if(and(VBRMOSRegionReportRealNumP(va) VBRMOSRegionReportRealNumP(vb))
+      if(VBRMOSRegionReportSortAscending va < vb va > vb)
+      progn(
+        sa = sprintf(nil "%L" va)
+        sb = sprintf(nil "%L" vb)
+        if(VBRMOSRegionReportSortAscending
+          strcmp(sa sb) < 0
+          strcmp(sa sb) > 0)
+      )
+    )
   )
 )
 
@@ -403,8 +783,8 @@ procedure(VBRMOSRegionReportSortRows(rows)
 
 procedure(VBRMOSRegionReportRefreshSortHeaders()
   let((labels i label suffix)
-    labels = list("Status" "Corner" "Hierarchy / device" "Model" "Region"
-                  "Ids" "Vgs" "Vds" "Vth" "Gm" "Gds" "Gm/Id")
+    labels = list("Status" "Corner" "Hierarchy / device" "Model" "Type" "Region"
+                  "Margin(V)" "Ids" "Vgs" "Vds" "Vth" "Vdsat" "Gm" "Gds" "Gm/Id")
     i = 0
     foreach(button VBRMOSRegionReportSortButtons
       label = nth(i labels)
@@ -461,20 +841,147 @@ procedure(VBRMOSRegionReportRefreshTable(force)
   )
 )
 
-procedure(VBRMOSRegionReportSummaryText(filtered allRows)
-  let((shown total flagCount okCount)
+procedure(VBRMOSRegionReportSummaryText(filtered allRows @optional (ruleDesc nil))
+  let((shown total flagCount warnCount okCount desc)
+    desc = if(and(stringp(ruleDesc) strlen(ruleDesc) > 0)
+             ruleDesc
+             VBRMOSRegionReportRuleDesc(
+               or(VBRMOSRegionReportMarginRule "Vds-Vdsat(V)[N+/P-]")
+               or(VBRMOSRegionReportMarginOp "<")
+               if(numberp(VBRMOSRegionReportMarginMV) then VBRMOSRegionReportMarginMV else 0.05)
+               or(VBRMOSRegionReportMarginExpr "")
+               VBRMOSRegionReportMarginErr))
     shown = length(filtered)
     total = length(allRows)
     flagCount = length(setof(r filtered equal(nth(0 r) "FLAG")))
-    okCount = shown - flagCount
-    sprintf(nil "Showing %d / %d rows   |   FLAG (region != 2): %d   |   OK (region == 2): %d"
-            shown total flagCount okCount)
+    warnCount = length(setof(r filtered equal(nth(0 r) "WARN")))
+    okCount = shown - flagCount - warnCount
+    sprintf(nil "Showing %d / %d rows  |  FLAG (region != 2): %d  |  WARN (%s): %d  |  OK: %d"
+            shown total flagCount desc warnCount okCount)
+  )
+)
+
+procedure(VBRMOSRegionReportOnRuleChange()
+  unless(VBRMOSRegionSuppressFilterCB
+    let((form ruleF opF marginF exprF rule)
+      form = if(VBRMOSRegionReportForm then VBRMOSRegionReportForm else hiGetCurrentForm())
+      ruleF = if(and(form form~>VBRMOSRegionReportRuleField2)
+                 form~>VBRMOSRegionReportRuleField2
+                 VBRMOSRegionReportRuleField)
+      opF = if(and(form form~>VBRMOSRegionReportOpField2)
+               form~>VBRMOSRegionReportOpField2
+               VBRMOSRegionReportOpField)
+      marginF = if(and(form form~>VBRMOSRegionReportMarginField2)
+                   form~>VBRMOSRegionReportMarginField2
+                   VBRMOSRegionReportMarginField)
+      exprF = if(and(form form~>VBRMOSRegionReportExprField2)
+                 form~>VBRMOSRegionReportExprField2
+                 VBRMOSRegionReportExprField)
+      rule = if(ruleF then ruleF~>value else "Vds-Vdsat(V)[N+/P-]")
+      VBRMOSRegionSuppressFilterCB = t
+      errset(
+        cond(
+          (equal(rule "Vds-Vdsat(V)[N+/P-]")
+            when(opF opF~>value = "<")
+            when(marginF marginF~>value = "5.000e-02")
+          )
+          (equal(rule "Vds-Vov(V)[N+/P-]")
+            when(opF opF~>value = "<")
+            when(marginF marginF~>value = "5.000e-02")
+          )
+          (equal(rule "Vgs-Vth(V)[N+/P-]")
+            when(opF opF~>value = "<")
+            when(marginF marginF~>value = "5.000e-02")
+          )
+          (equal(rule "Vds/Vdsat[N+/P-]")
+            when(opF opF~>value = "<")
+            when(marginF marginF~>value = "1.200e+00")
+          )
+          (equal(rule "gm/Id(1/V)")
+            when(opF opF~>value = ">")
+            when(marginF marginF~>value = "2.000e+01")
+          )
+          (equal(rule "Custom")
+            when(and(exprF equal(buildString(parseString(if(stringp(exprF~>value) exprF~>value "") " \t\r\n") "") ""))
+              exprF~>value = "(nmos && vds - vdsat < 50e-3) || (pmos && vdsat - vds < 50e-3)"
+            )
+          )
+        )
+        nil
+      )
+      VBRMOSRegionSuppressFilterCB = nil
+      VBRMOSRegionReportApplyFilters()
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportOnExprChange()
+  unless(VBRMOSRegionSuppressFilterCB
+    let((form ruleF exprF exprVal)
+      form = if(VBRMOSRegionReportForm then VBRMOSRegionReportForm else hiGetCurrentForm())
+      ruleF = if(and(form form~>VBRMOSRegionReportRuleField2)
+                 form~>VBRMOSRegionReportRuleField2
+                 VBRMOSRegionReportRuleField)
+      exprF = if(and(form form~>VBRMOSRegionReportExprField2)
+                 form~>VBRMOSRegionReportExprField2
+                 VBRMOSRegionReportExprField)
+      exprVal = if(and(exprF stringp(exprF~>value)) exprF~>value "")
+      when(and(ruleF strlen(buildString(parseString(exprVal " \t\r\n") "")) > 0)
+        VBRMOSRegionSuppressFilterCB = t
+        errset(ruleF~>value = "Custom" nil)
+        VBRMOSRegionSuppressFilterCB = nil
+      )
+      VBRMOSRegionReportApplyFilters()
+    )
+  )
+)
+
+/* Programmatic CIW / script helper to customize saturation warning judgment.
+ * Examples:
+ *   VBRMOSRegionSetMarginRule("|Vds|-|Vdsat|(mV)" "<" 100)
+ *   VBRMOSRegionSetMarginRule("|Vds|/|Vdsat|" "<" 1.5)
+ *   VBRMOSRegionSetMarginRule("Custom" "<" 50 "(abs(vds) - 1.2*abs(vdsat))*1000")
+ *   VBRMOSRegionSetMarginRule("Custom" nil nil "margin < 80 || ratio < 1.25") */
+procedure(VBRMOSRegionSetMarginRule(rule @optional (op nil) (thresh nil) (expr nil))
+  let((form newRule newOp newThresh newExpr)
+    newRule = if(stringp(rule) then rule else or(VBRMOSRegionReportMarginRule "Vds-Vdsat(V)[N+/P-]"))
+    newOp = if(and(stringp(op) member(op list("<" "<=" ">" ">="))) then op else or(VBRMOSRegionReportMarginOp "<"))
+    newThresh = if(numberp(thresh) then float(thresh)
+                  else if(numberp(VBRMOSRegionReportMarginMV) then float(VBRMOSRegionReportMarginMV) else 0.05))
+    newExpr = if(stringp(expr) then expr else or(VBRMOSRegionReportMarginExpr ""))
+    VBRMOSRegionReportMarginRule = newRule
+    VBRMOSRegionReportMarginOp = newOp
+    VBRMOSRegionReportMarginMV = newThresh
+    VBRMOSRegionReportMarginExpr = newExpr
+    form = VBRMOSRegionReportForm
+    when(form
+      VBRMOSRegionSuppressFilterCB = t
+      errset(
+        progn(
+          when(form~>VBRMOSRegionReportRuleField2
+            form~>VBRMOSRegionReportRuleField2~>value = newRule)
+          when(form~>VBRMOSRegionReportOpField2
+            form~>VBRMOSRegionReportOpField2~>value = newOp)
+          when(form~>VBRMOSRegionReportMarginField2
+            form~>VBRMOSRegionReportMarginField2~>value = sprintf(nil "%.3e" float(newThresh)))
+          when(form~>VBRMOSRegionReportExprField2
+            form~>VBRMOSRegionReportExprField2~>value = newExpr)
+        )
+        nil
+      )
+      VBRMOSRegionSuppressFilterCB = nil
+      VBRMOSRegionReportApplyFilters()
+    )
+    printf("[MOS region report] margin rule set: %s\n"
+           VBRMOSRegionReportRuleDesc(newRule newOp newThresh newExpr VBRMOSRegionReportMarginErr))
+    t
   )
 )
 
 procedure(VBRMOSRegionReportApplyFilters()
-  let((form table statusF hierarchyF modelF regionF cornerF summaryL
-       status hierarchy model region corner filtered)
+  unless(VBRMOSRegionSuppressFilterCB
+    let((form table statusF hierarchyF excludeF ruleF opF marginF exprF modelF regionF cornerF summaryL
+         status hierarchy exclude rule op expr model region corner thresholdMV ruleDesc filtered)
     form = if(VBRMOSRegionReportForm then VBRMOSRegionReportForm else hiGetCurrentForm())
     cornerF = if(and(form form~>VBRMOSRegionReportCornerField2)
                  form~>VBRMOSRegionReportCornerField2
@@ -485,6 +992,21 @@ procedure(VBRMOSRegionReportApplyFilters()
     hierarchyF = if(and(form form~>VBRMOSRegionReportHierarchyField2)
                     form~>VBRMOSRegionReportHierarchyField2
                     VBRMOSRegionReportHierarchyField)
+    excludeF = if(and(form form~>VBRMOSRegionReportExcludeField2)
+                  form~>VBRMOSRegionReportExcludeField2
+                  VBRMOSRegionReportExcludeField)
+    ruleF = if(and(form form~>VBRMOSRegionReportRuleField2)
+               form~>VBRMOSRegionReportRuleField2
+               VBRMOSRegionReportRuleField)
+    opF = if(and(form form~>VBRMOSRegionReportOpField2)
+             form~>VBRMOSRegionReportOpField2
+             VBRMOSRegionReportOpField)
+    marginF = if(and(form form~>VBRMOSRegionReportMarginField2)
+                 form~>VBRMOSRegionReportMarginField2
+                 VBRMOSRegionReportMarginField)
+    exprF = if(and(form form~>VBRMOSRegionReportExprField2)
+               form~>VBRMOSRegionReportExprField2
+               VBRMOSRegionReportExprField)
     modelF = if(and(form form~>VBRMOSRegionReportModelField2)
                 form~>VBRMOSRegionReportModelField2
                 VBRMOSRegionReportModelField)
@@ -497,8 +1019,22 @@ procedure(VBRMOSRegionReportApplyFilters()
     summaryL = if(and(form form~>VBRMOSRegionSummaryLabel2)
                   form~>VBRMOSRegionSummaryLabel2
                   VBRMOSRegionReportSummaryLabel)
+    rule = if(ruleF then ruleF~>value else or(VBRMOSRegionReportMarginRule "Vds-Vdsat(V)[N+/P-]"))
+    op = if(opF then opF~>value else or(VBRMOSRegionReportMarginOp "<"))
+    thresholdMV = VBRMOSRegionReportParseMarginMV(
+                    if(marginF then marginF~>value else nil)
+                    if(numberp(VBRMOSRegionReportMarginMV) then VBRMOSRegionReportMarginMV else 0.05))
+    expr = if(and(exprF stringp(exprF~>value)) then exprF~>value else or(VBRMOSRegionReportMarginExpr ""))
+    VBRMOSRegionReportMarginRule = rule
+    VBRMOSRegionReportMarginOp = op
+    VBRMOSRegionReportMarginMV = thresholdMV
+    VBRMOSRegionReportMarginExpr = expr
+    VBRMOSRegionReportAllRows = VBRMOSRegionReportRecomputeMargins(
+                                  VBRMOSRegionReportAllRows rule op thresholdMV expr)
+    ruleDesc = VBRMOSRegionReportRuleDesc(rule op thresholdMV expr VBRMOSRegionReportMarginErr)
     status = if(statusF then statusF~>value else "All")
     hierarchy = if(hierarchyF then hierarchyF~>value else "")
+    exclude = if(excludeF then excludeF~>value else "")
     model = if(modelF then modelF~>value else "All")
     region = if(regionF then regionF~>value else "All")
     corner = if(cornerF then cornerF~>value else "All corners")
@@ -506,7 +1042,7 @@ procedure(VBRMOSRegionReportApplyFilters()
     when(equal(model "All") model = "")
     when(equal(region "All") region = "")
     filtered = setof(row VBRMOSRegionReportAllRows
-      VBRMOSRegionReportRowMatches(row status hierarchy model region corner))
+      VBRMOSRegionReportRowMatches(row status hierarchy model region corner exclude))
     VBRMOSRegionReportRows = filtered
     when(VBRMOSRegionReportSortColumn
       VBRMOSRegionReportRows = VBRMOSRegionReportSortRows(VBRMOSRegionReportRows))
@@ -516,16 +1052,17 @@ procedure(VBRMOSRegionReportApplyFilters()
       VBRMOSRegionReportSelectedRow = nil
     )
     when(summaryL
-      summaryL~>value = VBRMOSRegionReportSummaryText(VBRMOSRegionReportRows VBRMOSRegionReportAllRows)
+      summaryL~>value = VBRMOSRegionReportSummaryText(VBRMOSRegionReportRows VBRMOSRegionReportAllRows ruleDesc)
     )
-    printf("[MOS region report] filters applied: %d / %d rows (corner=%s status=%s model=%s region=%s query=%L)\n"
+    printf("[MOS region report] filters applied: %d / %d rows (corner=%s status=%s warn=%s inc=%L exc=%L)\n"
            length(filtered) length(VBRMOSRegionReportAllRows)
            corner
            if(equal(status "") "All" status)
-           if(equal(model "") "All" model)
-           if(equal(region "") "All" region)
-           hierarchy)
+           ruleDesc
+           hierarchy
+           exclude)
     t
+    )
   )
 )
 
@@ -533,17 +1070,39 @@ procedure(VBRMOSRegionReportResetFilters()
   let((form)
     form = if(VBRMOSRegionReportForm then VBRMOSRegionReportForm else hiGetCurrentForm())
     when(form
-      when(form~>VBRMOSRegionReportCornerField2
-        form~>VBRMOSRegionReportCornerField2~>value = "All corners")
-      when(form~>VBRMOSRegionReportStatusField2
-        form~>VBRMOSRegionReportStatusField2~>value = "All")
-      when(form~>VBRMOSRegionReportModelField2
-        form~>VBRMOSRegionReportModelField2~>value = "All")
-      when(form~>VBRMOSRegionReportRegionField2
-        form~>VBRMOSRegionReportRegionField2~>value = "All")
-      when(form~>VBRMOSRegionReportHierarchyField2
-        form~>VBRMOSRegionReportHierarchyField2~>value = "")
+      VBRMOSRegionSuppressFilterCB = t
+      errset(
+        progn(
+          when(form~>VBRMOSRegionReportCornerField2
+            form~>VBRMOSRegionReportCornerField2~>value = "All corners")
+          when(form~>VBRMOSRegionReportStatusField2
+            form~>VBRMOSRegionReportStatusField2~>value = "All")
+          when(form~>VBRMOSRegionReportModelField2
+            form~>VBRMOSRegionReportModelField2~>value = "All")
+          when(form~>VBRMOSRegionReportRegionField2
+            form~>VBRMOSRegionReportRegionField2~>value = "All")
+          when(form~>VBRMOSRegionReportHierarchyField2
+            form~>VBRMOSRegionReportHierarchyField2~>value = "")
+          when(form~>VBRMOSRegionReportExcludeField2
+            form~>VBRMOSRegionReportExcludeField2~>value = "")
+          when(form~>VBRMOSRegionReportRuleField2
+            form~>VBRMOSRegionReportRuleField2~>value = "Vds-Vdsat(V)[N+/P-]")
+          when(form~>VBRMOSRegionReportOpField2
+            form~>VBRMOSRegionReportOpField2~>value = "<")
+          when(form~>VBRMOSRegionReportMarginField2
+            form~>VBRMOSRegionReportMarginField2~>value = "5.000e-02")
+          when(form~>VBRMOSRegionReportExprField2
+            form~>VBRMOSRegionReportExprField2~>value = "")
+        )
+        nil
+      )
+      VBRMOSRegionSuppressFilterCB = nil
     )
+    VBRMOSRegionReportMarginRule = "Vds-Vdsat(V)[N+/P-]"
+    VBRMOSRegionReportMarginOp = "<"
+    VBRMOSRegionReportMarginMV = 0.05
+    VBRMOSRegionReportMarginExpr = ""
+    VBRMOSRegionReportMarginErr = nil
     VBRMOSRegionReportApplyFilters()
   )
 )
@@ -553,6 +1112,16 @@ procedure(VBRMOSRegionReportQuickFlag()
     form = if(VBRMOSRegionReportForm then VBRMOSRegionReportForm else hiGetCurrentForm())
     when(and(form form~>VBRMOSRegionReportStatusField2)
       form~>VBRMOSRegionReportStatusField2~>value = "FLAG"
+    )
+    VBRMOSRegionReportApplyFilters()
+  )
+)
+
+procedure(VBRMOSRegionReportQuickIssues()
+  let((form)
+    form = if(VBRMOSRegionReportForm then VBRMOSRegionReportForm else hiGetCurrentForm())
+    when(and(form form~>VBRMOSRegionReportStatusField2)
+      form~>VBRMOSRegionReportStatusField2~>value = "FLAG+WARN"
     )
     VBRMOSRegionReportApplyFilters()
   )
@@ -1035,6 +1604,7 @@ procedure(axlGetDataViewHistoryUserMenu(axlSession historySDB)
     cb = sprintf(nil "VBRMOSRegionReportFromADE(%L %L)" axlSession hName)
     list(
       list("MOS DC Region Report" cb "false")
+      list("MOS DC Region Report Help" "VBRMOSRegionReportShowHelp(\"guide\")" "false")
     )
   )
 )
@@ -1293,7 +1863,305 @@ procedure(VBRMOSRegionReportTableChanged(field scope)
   t
 )
 
+/* ============================================================================
+ * Built-in Help Menu Bar & Resizable Help Guide Viewer
+ * ============================================================================ */
+
+procedure(VBRMOSRegionReportHelpContent(topic)
+  cond(
+    (equal(topic "warn")
+      buildString(list(
+        "=== 2. Saturation Margin Warning Rules (NMOS + / PMOS -) ==="
+        ""
+        "Status Levels (all electrical columns use unified SI scientific notation):"
+        "  FLAG : Spectre region != 2  (0=cutoff, 1=triode, 3=subthreshold, 4=breakdown)"
+        "  WARN : region == 2 AND the active saturation margin rule triggers"
+        "  OK   : region == 2 AND margin passes the active rule"
+        ""
+        "NMOS vs PMOS Sign Convention (Spectre dcOpInfo, SI Volts):"
+        "  * NMOS (Type=NMOS, pol = +1): Vds > 0, Vdsat > 0, Vgs > 0, Vth > 0"
+        "      Signed saturation margin = Vds - Vdsat"
+        "      Signed overdrive Vov     = Vgs - Vth"
+        "  * PMOS (Type=PMOS, pol = -1): Vds < 0, Vdsat < 0, Vgs < 0, Vth < 0"
+        "      Signed saturation margin = Vdsat - Vds = (-Vds) - (-Vdsat)"
+        "      Signed overdrive Vov     = Vth - Vgs = (-Vgs) - (-Vth)"
+        "  NOTE: Because signs are strictly preserved (not blindly wrapped in abs()),"
+        "  a reverse-biased NMOS (Vds < 0) or PMOS (Vds > 0) produces a NEGATIVE"
+        "  margin and is immediately caught as WARN!"
+        ""
+        "Built-in WARN Rules (select in 'WARN Rule' dropdown):"
+        "  1. Vds-Vdsat(V)[N+/P-]  (default: < 5.000e-02 V = 50 mV)"
+        "     NMOS: Vds - Vdsat    |  PMOS: Vdsat - Vds"
+        "  2. Vds-Vov(V)[N+/P-]    (default: < 5.000e-02 V)"
+        "     NMOS: Vds - (Vgs-Vth)|  PMOS: (-Vds) - (Vth-Vgs)"
+        "  3. Vgs-Vth(V)[N+/P-]    (default: < 5.000e-02 V)"
+        "     Checks overdrive voltage (weak-inversion / near-subthreshold warning)"
+        "  4. Vds/Vdsat[N+/P-]     (default: < 1.200e+00)"
+        "     Signed saturation ratio; ideal for low-VDD / cascode stacks"
+        "  5. gm/Id(1/V)           (default: > 2.000e+01)"
+        "     Transconductance efficiency check"
+        "  6. Custom               (user-defined expression in 'Custom Expr')"
+        ""
+        "Thresh input accepts standard decimals or scientific notation:"
+        "  Examples: 0.05 , 50e-3 , 5.000e-02 , 0.15 , 1.5"
+        "Changing WARN Rule / Op / Thresh / Custom Expr recalculates every row"
+        "instantly in Virtuoso without re-running Python or Spectre."
+      ) "\n")
+    )
+    (equal(topic "expr")
+      buildString(list(
+        "=== 3. Custom Expression Syntax & Examples (Custom Expr) ==="
+        ""
+        "Typing any expression in 'Custom Expr' automatically switches WARN Rule"
+        "to 'Custom' and evaluates safely with an AST whitelist (no unsafe calls)."
+        "All voltages are in SI Volts (matching Spectre dcOpInfo & table columns)."
+        ""
+        "Available Variables (case-insensitive):"
+        "  Polarity:"
+        "    nmos, pmos         : boolean (t/nil) identifying NMOS vs PMOS"
+        "    is_nmos, is_pmos   : integer (1/0)"
+        "    pol, sign          : +1.0 for NMOS, -1.0 for PMOS"
+        "  Raw signed Spectre voltages & currents (NMOS +, PMOS -):"
+        "    vds, vdsat, vgs, vth, ids (alias: id)"
+        "  Polarity-normalized effective quantities (positive when forward biased):"
+        "    vds_eff   = pol * vds        vdsat_eff = pol * vdsat"
+        "    vgs_eff   = pol * vgs        vth_eff   = pol * vth"
+        "    vov       = pol * (vgs - vth)"
+        "    margin    = pol * (vds - vdsat)"
+        "    ratio     = vds_eff / vdsat_eff"
+        "  Small-signal & other:"
+        "    gm, gds, gmoverid, region, thresh"
+        ""
+        "Supported Operators & Functions:"
+        "  Math    : +  -  *  /  **  abs(x)  |x|  min(a,b)  max(a,b)  sqrt(x)"
+        "  Compare : <  <=  >  >=  ==  !="
+        "  Logic   : && (or 'and')   || (or 'or')   ! (or 'not')"
+        ""
+        "Dual-Mode Evaluation:"
+        "  A) Numeric expression -> updates Margin(V) column and compares with Op + Thresh"
+        "     Examples:"
+        "       pol * (vds - 1.2 * vdsat)          (set Op=< , Thresh=50e-3)"
+        "       |vdsat|                            (set Op=< , Thresh=0.15)"
+        "       gm / gds                           (intrinsic gain check, Op=< , Thresh=20)"
+        "  B) Boolean expression -> directly flags WARN when true (for region == 2)"
+        "     Examples (explicit NMOS vs PMOS signs & separate thresholds!):"
+        "       (nmos && vds - vdsat < 100e-3) || (pmos && vdsat - vds < 150e-3)"
+        "       (nmos && vds < 1.2*vdsat) || (pmos && vds > 1.3*vdsat)"
+        "       (nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)"
+        "       margin < 100e-3 && gmoverid > 12"
+        "       (nmos && vgs - vth < 50e-3) || (pmos && vth - vgs < 50e-3)"
+      ) "\n")
+    )
+    (equal(topic "filter")
+      buildString(list(
+        "=== 4. Whitelist / Blacklist Filters & CIW / CLI Reference ==="
+        ""
+        "Include (Whitelist) & Exclude (Blacklist):"
+        "  * Enter comma, semicolon, or space-separated case-insensitive substrings."
+        "  * Include : keep ONLY devices whose hierarchy/path matches ANY token."
+        "              Example: I_EA, I_BGR"
+        "  * Exclude : hide devices whose hierarchy/path matches ANY token."
+        "              Example: I_DIG, MN_SU, MN_PULL, SW_"
+        "  * Quick Buttons:"
+        "      FLAG + WARN : show all hard region failures + low-margin warnings"
+        "      Only FLAG   : show only region != 2 devices"
+        "      Reset       : clear all filters and restore Vds-Vdsat < 5.000e-02"
+        ""
+        "Table & Schematic Navigation:"
+        "  * Click any column header to sort ascending/descending."
+        "  * Select a row and click 'Open / Highlight selected' to descend from the"
+        "    active testbench into the deepest schematic and highlight the MOS device."
+        "  * Minimize hides the window while preserving all data & filter state."
+        ""
+        "CIW SKILL API (works in both CIW-only and UI-button editions):"
+        "  VBRMOSRegionReportOpen()                   ; Auto-load active ADE/Maestro/ADE L"
+        "  VBRMOSRegionReportFromADE()                ; Load selected ADE XL / Maestro history"
+        "  VBRMOSRegionReportFromADE(sess histName)   ; Load specific session & history"
+        "  VBRMOSRegionReport(dcopInfo outDir)        ; Parse single dcOpInfo.info"
+        "  VBRMOSRegionReportShowTable(outDir)        ; Open table from mos_regions.csv"
+        "  VBRMOSRegionSetMarginRule(rule op val [expr])"
+        "    e.g. VBRMOSRegionSetMarginRule(\"Vds-Vdsat(V)[N+/P-]\" \"<\" 0.1)"
+        "    e.g. VBRMOSRegionSetMarginRule(\"Custom\" \"<\" 0.05"
+        "           \"(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)\")"
+        "  VBRMOSRegionReportOpenPath(\"I_DUT.I_EA.M6\"); Open & highlight schematic MOS"
+        "  VBRMOSRegionReportShowHidden()             ; Restore minimized window"
+        "  VBRMOSRegionReportShowHelp(\"guide\")        ; Open this Help window"
+        ""
+        "Standalone Python CLI:"
+        "  python3 scripts/report_mos_regions.py --history-dir <dir> -o <out> \\"
+        "    --exclude \"I_DIG,MN_SU,MN_PULL\" \\"
+        "    --margin-expr \"(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)\""
+      ) "\n")
+    )
+    (t
+      buildString(list(
+        "=== 1. Quick Start & Overview (Virtuoso MOS DC Region Report v1.1) ==="
+        ""
+        "Purpose:"
+        "  Read-only DC operating-point checker for Cadence Virtuoso + Spectre."
+        "  Parses single runs or multi-corner ADE XL / Maestro histories (both"
+        "  binary BINPSF and ASCII dcOpInfo.info, with .rdb corner name mapping)."
+        ""
+        "Spectre Prerequisite:"
+        "  Enable 'Save DC Operating Point' in ADE (dcOpInfo info what=oppoint where=rawfile)."
+        ""
+        "UI Entry Points (UI Button Edition):"
+        "  1. Maestro / ADE XL toolbar 'MOS' button -> loads selected/latest history"
+        "  2. Data View -> History right-click      -> 'MOS DC Region Report'"
+        "  3. Schematic toolbar 'MOS' button        -> matches active ADE session"
+        "  4. ADE L / Test Editor 'MOS' button      -> loads latest psf/dcOpInfo.info"
+        "  5. Report window top bar                 -> switch ADE History & reload"
+        ""
+        "CIW-Only Edition (zero UI hooks/timers):"
+        "  load(\".../versions/ciw/virtuoso_mos_region_report_ciw.il\")"
+        "  VBRMOSRegionReportOpen()"
+        ""
+        "Spectre MOS Region Codes:"
+        "  0 = Cutoff        -> FLAG      3 = Subthreshold -> FLAG"
+        "  1 = Triode/Linear -> FLAG      4 = Breakdown    -> FLAG"
+        "  2 = Saturation    -> OK (or WARN if saturation margin rule triggers)"
+        ""
+        "Generated Output Files (default /tmp/vbr_mos_ade_<design>_<history>/):"
+        "  mos_regions.csv         - Full flat data table"
+        "  mos_regions.json        - Structured metadata + device records"
+        "  mos_regions.html        - Standalone interactive browser report"
+        "  mos_regions_summary.txt - Plain-text sign-off summary"
+        ""
+        "Use the top buttons above (Quick Guide | WARN Rules | Custom Expr | Filters & API)"
+        "to switch Help topics."
+      ) "\n")
+    )
+  )
+)
+
+procedure(VBRMOSRegionReportCloseHelp()
+  when(VBRMOSRegionHelpForm
+    errset(hiFormDone(VBRMOSRegionHelpForm) nil)
+    VBRMOSRegionHelpForm = nil
+  )
+  VBRMOSRegionHelpTextField = nil
+  t
+)
+
+procedure(VBRMOSRegionReportSetHelpTopic(topic)
+  let((txt)
+    txt = VBRMOSRegionReportHelpContent(topic)
+    when(and(VBRMOSRegionHelpForm VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2)
+      VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2~>value = txt
+    )
+    t
+  )
+)
+
+procedure(VBRMOSRegionReportShowHelp(@optional (topic "guide"))
+  let((txt bGuide bWarn bExpr bFilter bClose textField rowNav rowBot layout
+       initW initH scr scrW scrH)
+    txt = VBRMOSRegionReportHelpContent(topic)
+    if(and(VBRMOSRegionHelpForm
+           VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2)
+      progn(
+        VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2~>value = txt
+        errset(hiDisplayForm(VBRMOSRegionHelpForm) nil)
+      )
+      progn(
+        when(VBRMOSRegionHelpForm
+          errset(hiFormDone(VBRMOSRegionHelpForm) nil)
+          VBRMOSRegionHelpForm = nil
+        )
+        bGuide = hiCreateButton(
+          ?name 'VBRMOSRegionHelpBtnGuide2
+          ?buttonText "1. Quick Guide"
+          ?callback "VBRMOSRegionReportSetHelpTopic(\"guide\")")
+        bWarn = hiCreateButton(
+          ?name 'VBRMOSRegionHelpBtnWarn2
+          ?buttonText "2. WARN Rules (N+/P-)"
+          ?callback "VBRMOSRegionReportSetHelpTopic(\"warn\")")
+        bExpr = hiCreateButton(
+          ?name 'VBRMOSRegionHelpBtnExpr2
+          ?buttonText "3. Custom Expr"
+          ?callback "VBRMOSRegionReportSetHelpTopic(\"expr\")")
+        bFilter = hiCreateButton(
+          ?name 'VBRMOSRegionHelpBtnFilter2
+          ?buttonText "4. Filters & CIW API"
+          ?callback "VBRMOSRegionReportSetHelpTopic(\"filter\")")
+        bClose = hiCreateButton(
+          ?name 'VBRMOSRegionHelpBtnClose2
+          ?buttonText "Close"
+          ?callback "VBRMOSRegionReportCloseHelp()")
+        textField = hiCreateMLTextField(
+          ?name 'VBRMOSRegionHelpText2
+          ?value txt
+          ?editable nil
+          ?hasVerticalScrollbar t
+          ?hasHorizontalScrollbar t)
+        scr = when(isCallable('hiGetMaxScreenCoords)
+                car(errset(hiGetMaxScreenCoords() nil)))
+        scrW = if(and(listp(scr) numberp(car(scr)) car(scr) > 400) car(scr) 1280)
+        scrH = if(and(listp(scr) numberp(cadr(scr)) cadr(scr) > 300) cadr(scr) 800)
+        initW = min(840 max(620 scrW - 96))
+        initH = min(680 max(500 scrH - 64))
+        if(and(isCallable('hiCreateLayoutForm)
+               isCallable('hiCreateVerticalBoxLayout)
+               isCallable('hiCreateHorizontalBoxLayout))
+          progn(
+            rowNav = hiCreateHorizontalBoxLayout(
+              'VBRMOSRegionHelpRowNav2
+              ?spacing 6
+              ?items list(
+                list(bGuide  'stretch 1)
+                list(bWarn   'stretch 1)
+                list(bExpr   'stretch 1)
+                list(bFilter 'stretch 1)))
+            rowBot = hiCreateHorizontalBoxLayout(
+              'VBRMOSRegionHelpRowBot2
+              ?spacing 6
+              ?items list(
+                list(bClose 'stretch 1)))
+            layout = hiCreateVerticalBoxLayout(
+              'VBRMOSRegionHelpMain2
+              ?margins list(8 8 8 8)
+              ?spacing 6
+              ?items list(
+                list(rowNav    'stretch 0)
+                list(textField 'stretch 1)
+                list(rowBot    'stretch 0)))
+            VBRMOSRegionHelpForm = hiCreateLayoutForm(
+              'VBRMOSRegionHelpForm2
+              "MOS DC Region Report - Help & Usage Guide"
+              layout
+              ?buttonLayout 'Empty
+              ?dialogStyle 'modeless
+              ?initialSize list(initW initH)
+              ?minSize list(520 340)
+              ?sizePolicy 'expanding)
+          )
+          progn(
+            VBRMOSRegionHelpForm = hiCreateAppForm(
+              ?name 'VBRMOSRegionHelpForm2
+              ?fields list(
+                list(bGuide    10:8   170:28)
+                list(bWarn    190:8   190:28)
+                list(bExpr    390:8   170:28)
+                list(bFilter  570:8   180:28)
+                list(textField 10:44  740:440)
+                list(bClose   320:494 120:28))
+              ?initialSize list(initW initH)
+              ?buttonLayout 'Empty
+              ?dontBlock t)
+            hiSetFormName(VBRMOSRegionHelpForm "MOS DC Region Report - Help & Usage Guide")
+          )
+        )
+        hiDisplayForm(VBRMOSRegionHelpForm)
+        hiSetFormSize(VBRMOSRegionHelpForm list(initW initH))
+        VBRMOSRegionHelpTextField = or(VBRMOSRegionHelpForm~>VBRMOSRegionHelpText2 textField)
+      )
+    )
+    t
+  )
+)
+
 procedure(VBRMOSRegionReportCloseTable()
+  VBRMOSRegionReportCloseHelp()
   when(VBRMOSRegionReportFilterForm
     errset(hiFormDone(VBRMOSRegionReportFilterForm))
     VBRMOSRegionReportFilterForm = nil
@@ -1309,12 +2177,14 @@ procedure(VBRMOSRegionReportCloseTable()
 
 procedure(VBRMOSRegionReportShowTable(outDir)
   prog((csv rows choices headers openBtn closeBtn title cornerChoices
-        statusChoices modelChoices regionChoices applyBtn resetBtn flagBtn
-        showAllBtn loadAdeBtn minBtn maxBtn restoreBtn cornerField statusField
-        hierarchyField modelField regionField historyField historyChoices
+        statusChoices modelChoices regionChoices ruleChoices opChoices
+        applyBtn resetBtn issuesBtn flagBtn loadAdeBtn minBtn maxBtn restoreBtn
+        helpGuideBtn helpWarnBtn helpExprBtn helpFilterBtn helpBarLabel
+        cornerField statusField hierarchyField excludeField ruleField opField
+        marginField exprField modelField regionField historyField historyChoices
         historyValue sourceLabel summaryLabel reportTable activeSess availHist
-        initSz initW initH rowAde rowFilter1 rowFilter2 rowSummary rowActions
-        mainLayout)
+        initSz initW initH rowHelpMenu rowAde rowFilter1 rowMargin rowFilter2
+        rowSummary rowActions mainLayout marginStr ruleVal opVal exprVal)
     csv = strcat(outDir "/mos_regions.csv")
     VBRMOSRegionPopupOutDir = outDir
     unless(isFile(csv)
@@ -1323,20 +2193,22 @@ procedure(VBRMOSRegionReportShowTable(outDir)
     )
     rows = VBRMOSRegionReportReadRows(csv)
     choices = rows
-    /* IC617 native sortable headers.  Clicking a header performs the sort
-     * and draws the direction marker in the header automatically. */
-    headers = list(list("Status" 52 'left 'string t nil nil)
-                   list("Corner" 130 'left 'string t nil nil)
-                   list("Hierarchy / device" 185 'left 'string t nil nil)
-                   list("Model" 52 'left 'string t nil nil)
-                   list("Region" 50 'right 'int t nil nil)
-                   list("Ids" 85 'right 'scientific t nil nil)
-                   list("Vgs" 72 'right 'scientific t nil nil)
-                   list("Vds" 72 'right 'scientific t nil nil)
-                   list("Vth" 72 'right 'scientific t nil nil)
-                   list("Gm" 80 'right 'scientific t nil nil)
-                   list("Gds" 80 'right 'scientific t nil nil)
-                   list("Gm/Id" 68 'right 'scientific t nil nil))
+    /* IC617 native sortable headers: NMOS/PMOS Type + unified SI scientific notation. */
+    headers = list(list("Status" 48 'left 'string t nil nil)
+                   list("Corner" 104 'left 'string t nil nil)
+                   list("Hierarchy / device" 155 'left 'string t nil nil)
+                   list("Model" 46 'left 'string t nil nil)
+                   list("Type" 46 'left 'string t nil nil)
+                   list("Region" 44 'right 'int t nil nil)
+                   list("Margin(V)" 76 'right 'scientific t nil nil)
+                   list("Ids" 74 'right 'scientific t nil nil)
+                   list("Vgs" 68 'right 'scientific t nil nil)
+                   list("Vds" 68 'right 'scientific t nil nil)
+                   list("Vth" 68 'right 'scientific t nil nil)
+                   list("Vdsat" 68 'right 'scientific t nil nil)
+                   list("Gm" 70 'right 'scientific t nil nil)
+                   list("Gds" 70 'right 'scientific t nil nil)
+                   list("Gm/Id" 58 'right 'scientific t nil nil))
     when(VBRMOSRegionReportForm
       /* Avoid a stale-form error from blocking schematic operations. */
       errset(hiFormDone(VBRMOSRegionReportForm))
@@ -1371,10 +2243,42 @@ procedure(VBRMOSRegionReportShowTable(outDir)
                      car(historyChoices))
 
     cornerChoices = cons("All corners" VBRMOSRegionReportUniqueStrings(rows 1))
-    statusChoices = list("All" "FLAG" "OK")
+    statusChoices = list("All" "FLAG+WARN" "FLAG" "WARN" "OK")
     modelChoices = cons("All" VBRMOSRegionReportUniqueStrings(rows 3))
-    regionChoices = cons("All" VBRMOSRegionReportUniqueStrings(rows 4))
+    regionChoices = cons("All" VBRMOSRegionReportUniqueStrings(rows 5))
+    ruleChoices = list("Vds-Vdsat(V)[N+/P-]" "Vds-Vov(V)[N+/P-]"
+                       "Vgs-Vth(V)[N+/P-]" "Vds/Vdsat[N+/P-]"
+                       "gm/Id(1/V)" "Custom")
+    opChoices = list("<" "<=" ">" ">=")
+    ruleVal = if(member(VBRMOSRegionReportMarginRule ruleChoices)
+                VBRMOSRegionReportMarginRule
+                "Vds-Vdsat(V)[N+/P-]")
+    opVal = if(member(VBRMOSRegionReportMarginOp opChoices)
+              VBRMOSRegionReportMarginOp
+              "<")
+    marginStr = sprintf(nil "%.3e"
+                  if(numberp(VBRMOSRegionReportMarginMV) then float(VBRMOSRegionReportMarginMV) else 0.05))
+    exprVal = if(stringp(VBRMOSRegionReportMarginExpr) then VBRMOSRegionReportMarginExpr else "")
 
+    helpBarLabel = hiCreateLabel(
+      ?name 'VBRMOSRegionHelpBarLabel2
+      ?labelText "Help:")
+    helpGuideBtn = hiCreateButton(
+      ?name 'VBRMOSRegionHelpMenuGuide2
+      ?buttonText "Quick Guide"
+      ?callback "VBRMOSRegionReportShowHelp(\"guide\")")
+    helpWarnBtn = hiCreateButton(
+      ?name 'VBRMOSRegionHelpMenuWarn2
+      ?buttonText "WARN Rules (N+/P-)"
+      ?callback "VBRMOSRegionReportShowHelp(\"warn\")")
+    helpExprBtn = hiCreateButton(
+      ?name 'VBRMOSRegionHelpMenuExpr2
+      ?buttonText "Custom Expr"
+      ?callback "VBRMOSRegionReportShowHelp(\"expr\")")
+    helpFilterBtn = hiCreateButton(
+      ?name 'VBRMOSRegionHelpMenuFilter2
+      ?buttonText "Filters & CIW API"
+      ?callback "VBRMOSRegionReportShowHelp(\"filter\")")
     historyField = hiCreateCyclicField(
       ?name 'VBRMOSRegionReportHistoryField2
       ?prompt "ADE History"
@@ -1414,9 +2318,36 @@ procedure(VBRMOSRegionReportShowTable(outDir)
       ?choices regionChoices
       ?value "All"
       ?callback "VBRMOSRegionReportApplyFilters()")
+    ruleField = hiCreateCyclicField(
+      ?name 'VBRMOSRegionReportRuleField2
+      ?prompt "WARN Rule"
+      ?choices ruleChoices
+      ?value ruleVal
+      ?callback "VBRMOSRegionReportOnRuleChange()")
+    opField = hiCreateCyclicField(
+      ?name 'VBRMOSRegionReportOpField2
+      ?prompt "Op"
+      ?choices opChoices
+      ?value opVal
+      ?callback "VBRMOSRegionReportApplyFilters()")
+    marginField = hiCreateStringField(
+      ?name 'VBRMOSRegionReportMarginField2
+      ?prompt "Thresh"
+      ?value marginStr
+      ?callback "VBRMOSRegionReportApplyFilters()")
+    exprField = hiCreateStringField(
+      ?name 'VBRMOSRegionReportExprField2
+      ?prompt "Custom Expr"
+      ?value exprVal
+      ?callback "VBRMOSRegionReportOnExprChange()")
     hierarchyField = hiCreateStringField(
       ?name 'VBRMOSRegionReportHierarchyField2
-      ?prompt "Device"
+      ?prompt "Include"
+      ?value ""
+      ?callback "VBRMOSRegionReportApplyFilters()")
+    excludeField = hiCreateStringField(
+      ?name 'VBRMOSRegionReportExcludeField2
+      ?prompt "Exclude"
       ?value ""
       ?callback "VBRMOSRegionReportApplyFilters()")
     applyBtn = hiCreateButton(
@@ -1427,14 +2358,14 @@ procedure(VBRMOSRegionReportShowTable(outDir)
       ?name 'VBRMOSRegionResetButton2
       ?buttonText "Reset"
       ?callback "VBRMOSRegionReportResetFilters()")
+    issuesBtn = hiCreateButton(
+      ?name 'VBRMOSRegionIssuesButton2
+      ?buttonText "FLAG + WARN"
+      ?callback "VBRMOSRegionReportQuickIssues()")
     flagBtn = hiCreateButton(
       ?name 'VBRMOSRegionFlagButton2
-      ?buttonText "Only FLAG (region != 2)"
+      ?buttonText "Only FLAG"
       ?callback "VBRMOSRegionReportQuickFlag()")
-    showAllBtn = hiCreateButton(
-      ?name 'VBRMOSRegionShowAllButton2
-      ?buttonText "Show All"
-      ?callback "VBRMOSRegionReportResetFilters()")
     summaryLabel = hiCreateLabel(
       ?name 'VBRMOSRegionSummaryLabel2
       ?labelText VBRMOSRegionReportSummaryText(rows rows))
@@ -1472,11 +2403,21 @@ procedure(VBRMOSRegionReportShowTable(outDir)
     initW = car(initSz)
     initH = cadr(initSz)
     /* Adaptive responsive single-window layout: every row of buttons, filters,
-     * labels, and the main report table dynamically resizes with the window. */
+     * customizable WARN rule/expression, whitelist/blacklist, and table resizes
+     * cleanly with the window. */
     if(and(isCallable('hiCreateLayoutForm)
            isCallable('hiCreateVerticalBoxLayout)
            isCallable('hiCreateHorizontalBoxLayout))
       progn(
+        rowHelpMenu = hiCreateHorizontalBoxLayout(
+          'VBRMOSRegionRowHelpMenu2
+          ?spacing 6
+          ?items list(
+            list(helpBarLabel  'stretch 0)
+            list(helpGuideBtn  'stretch 1)
+            list(helpWarnBtn   'stretch 1)
+            list(helpExprBtn   'stretch 1)
+            list(helpFilterBtn 'stretch 1)))
         rowAde = hiCreateHorizontalBoxLayout(
           'VBRMOSRegionRowAde2
           ?spacing 6
@@ -1488,19 +2429,28 @@ procedure(VBRMOSRegionReportShowTable(outDir)
           'VBRMOSRegionRowFilter1_2
           ?spacing 6
           ?items list(
-            list(cornerField  'stretch 2)
-            list(statusField  'stretch 1)
+            list(cornerField  'stretch 3)
+            list(statusField  'stretch 2)
             list(modelField   'stretch 1)
             list(regionField  'stretch 1)))
+        rowMargin = hiCreateHorizontalBoxLayout(
+          'VBRMOSRegionRowMargin2
+          ?spacing 6
+          ?items list(
+            list(ruleField    'stretch 2)
+            list(opField      'stretch 1)
+            list(marginField  'stretch 1)
+            list(exprField    'stretch 4)))
         rowFilter2 = hiCreateHorizontalBoxLayout(
           'VBRMOSRegionRowFilter2_2
           ?spacing 6
           ?items list(
-            list(hierarchyField 'stretch 3)
+            list(hierarchyField 'stretch 2)
+            list(excludeField   'stretch 2)
             list(applyBtn       'stretch 1)
             list(resetBtn       'stretch 1)
-            list(flagBtn        'stretch 2)
-            list(showAllBtn     'stretch 1)))
+            list(issuesBtn      'stretch 1)
+            list(flagBtn        'stretch 1)))
         rowSummary = hiCreateHorizontalBoxLayout(
           'VBRMOSRegionRowSummary2
           ?spacing 6
@@ -1518,10 +2468,12 @@ procedure(VBRMOSRegionReportShowTable(outDir)
         mainLayout = hiCreateVerticalBoxLayout(
           'VBRMOSRegionMainLayout2
           ?margins list(8 8 8 8)
-          ?spacing 6
+          ?spacing 5
           ?items list(
+            list(rowHelpMenu 'stretch 0)
             list(rowAde      'stretch 0)
             list(rowFilter1  'stretch 0)
+            list(rowMargin   'stretch 0)
             list(rowFilter2  'stretch 0)
             list(rowSummary  'stretch 0)
             list(reportTable 'stretch 1)
@@ -1533,32 +2485,42 @@ procedure(VBRMOSRegionReportShowTable(outDir)
           ?buttonLayout 'Empty
           ?dialogStyle 'modeless
           ?initialSize list(initW initH)
-          ?minSize list(620 380)
+          ?minSize list(680 440)
           ?sizePolicy 'expanding)
       )
       progn(
         VBRMOSRegionReportForm = hiCreateAppForm(
           ?name 'VBRMOSRegionReportForm2
           ?fields list(
-            list(historyField   10:8    290:28 82)
-            list(loadAdeBtn     310:8   245:28)
-            list(sourceLabel    565:10  685:24)
-            list(cornerField    10:42   290:28 52)
-            list(statusField    310:42  145:28 48)
-            list(modelField     465:42  140:28 45)
-            list(regionField    615:42  130:28 50)
-            list(hierarchyField 755:42  285:28 52)
-            list(applyBtn       1050:42  95:28)
-            list(resetBtn       1155:42  95:28)
-            list(flagBtn        10:76   175:26)
-            list(showAllBtn     195:76   95:26)
-            list(summaryLabel   305:78  945:24)
-            list(reportTable    10:110 1240:566)
+            list(helpBarLabel   10:8     45:24)
+            list(helpGuideBtn   60:6    130:26)
+            list(helpWarnBtn   198:6    165:26)
+            list(helpExprBtn   371:6    130:26)
+            list(helpFilterBtn 509:6    155:26)
+            list(historyField   10:38   290:28 82)
+            list(loadAdeBtn    310:38   245:28)
+            list(sourceLabel   565:40   685:24)
+            list(cornerField    10:72   290:28 52)
+            list(statusField   310:72   200:28 48)
+            list(modelField    520:72   150:28 45)
+            list(regionField   680:72   145:28 50)
+            list(ruleField      10:106  250:28 74)
+            list(opField       270:106  105:28 28)
+            list(marginField   385:106  140:28 52)
+            list(exprField     535:106  600:28 84)
+            list(hierarchyField 10:140  270:28 54)
+            list(excludeField  290:140  270:28 56)
+            list(applyBtn      570:140   90:28)
+            list(resetBtn      670:140   90:28)
+            list(issuesBtn     770:140  125:28)
+            list(flagBtn       905:140  110:28)
+            list(summaryLabel   10:174 1230:22)
+            list(reportTable    10:200 1240:476)
             list(openBtn        10:686  220:30)
-            list(closeBtn       245:686  95:30)
-            list(minBtn         355:686 100:30)
-            list(maxBtn         470:686 100:30)
-            list(restoreBtn     585:686 100:30))
+            list(closeBtn      245:686   95:30)
+            list(minBtn        355:686  100:30)
+            list(maxBtn        470:686  100:30)
+            list(restoreBtn    585:686  100:30))
           ?initialSize list(initW initH)
           ?buttonLayout 'Empty
           ?dontBlock t)
@@ -1574,6 +2536,11 @@ procedure(VBRMOSRegionReportShowTable(outDir)
     VBRMOSRegionReportCornerField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportCornerField2 cornerField)
     VBRMOSRegionReportStatusField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportStatusField2 statusField)
     VBRMOSRegionReportHierarchyField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportHierarchyField2 hierarchyField)
+    VBRMOSRegionReportExcludeField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportExcludeField2 excludeField)
+    VBRMOSRegionReportRuleField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportRuleField2 ruleField)
+    VBRMOSRegionReportOpField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportOpField2 opField)
+    VBRMOSRegionReportMarginField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportMarginField2 marginField)
+    VBRMOSRegionReportExprField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportExprField2 exprField)
     VBRMOSRegionReportModelField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportModelField2 modelField)
     VBRMOSRegionReportRegionField = or(VBRMOSRegionReportForm~>VBRMOSRegionReportRegionField2 regionField)
     VBRMOSRegionReportSummaryLabel = or(VBRMOSRegionReportForm~>VBRMOSRegionSummaryLabel2 summaryLabel)

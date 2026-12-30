@@ -144,6 +144,11 @@ VBRMOSRegionReportAuto(
 ;; 打开已生成的报告目录中的 mos_regions.csv
 VBRMOSRegionReportShowTable("/tmp/mos_report")
 
+;; 自定义饱和裕量预警规则（SI 单位，区分 NMOS:+ / PMOS:- 正负号）
+VBRMOSRegionSetMarginRule("Vds-Vdsat(V)[N+/P-]" "<" 0.1)
+VBRMOSRegionSetMarginRule("Vds/Vdsat[N+/P-]" "<" 1.5)
+VBRMOSRegionSetMarginRule("Custom" "<" 0.05 "(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)")
+
 ;; 直接根据器件层次路径跳转打开对应原理图并高亮目标 MOS 管
 VBRMOSRegionReportOpenPath("I_DUT.I_EA.M6")
 
@@ -210,18 +215,33 @@ load("<skill_dir>/versions/ui/virtuoso_mos_region_report_ui.il")
 
 ### 6.1 窗口分区与自适应规则
 
-- **初始尺寸自适应屏幕**：自动调用 `hiGetMaxScreenCoords()` 获取当前屏幕分辨率，打开即完整适配屏幕，不出现按钮被裁切到屏幕外的问题（最小支持缩至 `620 × 380`）。
+- **初始尺寸自适应屏幕**：自动调用 `hiGetMaxScreenCoords()` 获取当前屏幕分辨率，打开即完整适配屏幕，不出现按钮被裁切到屏幕外的问题（最小支持缩至 `680 × 440`）。
+- **第 0 行（内置 Help 菜单栏）**：`Help: Quick Guide | WARN Rules (N+/P-) | Custom Expr | Filters & CIW API`，点击任意入口弹出可缩放帮助窗口，随时查阅完整使用流程、NMOS/PMOS 符号约定、自定义表达式变量列表与可复制示例、CIW/CLI 命令速查（也可在 CIW 运行 `VBRMOSRegionReportShowHelp("guide")` 或在 ADE History 右键菜单点击 `MOS DC Region Report Help`）。
 - **第 1 行（历史来源栏）**：`ADE History` 下拉框、`Load ADE/Maestro History` 按钮、`Source` 来源路径标签，随窗口宽度按 `2:2:3` 伸缩。
-- **第 2 行（多维筛选栏）**：`Corner`、`Status`（`All` / `FLAG` / `OK`）、`Model`、`Region`，下拉切换后**即时刷新表格**，按 `2:1:1:1` 伸缩。
-- **第 3 行（器件搜索与快捷筛选）**：
-  - `Device` 输入框：支持大小写不敏感子串搜索，支持空格/逗号分隔多关键字（如 `M6, MPA`）；
-  - `Apply` / `Reset`：应用或一键清空所有筛选条件；
-  - `Only FLAG (region != 2)`：一键只看异常工作区器件；
-  - `Show All`：一键恢复显示全部 MOS 管。
-- **第 4 行（实时统计栏）**：实时显示 `Showing X / Y rows | FLAG (region != 2): N | OK (region == 2): M`。
-- **第 5 行（12 列可排序主表格）**：自动占据窗口全部剩余宽、高空间。点击任意列头即可升/降序排序。包含列：
-  `Status`、`Corner`、`Hierarchy / device`、`Model`、`Region`、`Ids`、`Vgs`、`Vds`、`Vth`、`Gm`、`Gds`、`Gm/Id`。
-- **第 6 行（底部操作按钮栏，按 `2:1:1:1:1` 随宽自适应）**：
+- **第 2 行（多维筛选栏）**：`Corner`、`Status`（`All` / `FLAG+WARN` / `FLAG` / `WARN` / `OK`）、`Model`、`Region`，下拉切换后**即时刷新表格**。
+- **第 3 行（可自定义饱和裕量预警栏 — 区分 NMOS/PMOS 正负号）**：
+  - `WARN Rule` 下拉框：内置 5 种签核预设 + `Custom` 自定义表达式模式，严格按 Spectre 符号约定区分 NMOS（`+`）与 PMOS（`-`），不以无符号绝对值掩盖反偏异常：
+    - `Vds-Vdsat(V)[N+/P-]`（默认 `< 5.000e-02`）：NMOS 计算 `Vds - Vdsat`，PMOS 计算 `Vdsat - Vds = (-Vds) - (-Vdsat)`；
+    - `Vds-Vov(V)[N+/P-]`（`< 5.000e-02`）：NMOS 计算 `Vds - (Vgs - Vth)`，PMOS 计算 `(-Vds) - (Vth - Vgs)`；
+    - `Vgs-Vth(V)[N+/P-]`（`< 5.000e-02`）：有符号过驱动电压，检测弱反型/亚阈值边缘；
+    - `Vds/Vdsat[N+/P-]`（`< 1.200e+00`）：有符号饱和比值，适合低压/Cascode 检查；
+    - `gm/Id(1/V)`（`> 2.000e+01`）：跨导效率检查；
+    - `Custom`：完全自定义判断语句。
+  - `Op`（`<` / `<=` / `>` / `>=`）与 `Thresh`（SI 科学计数法阈值，如 `5.000e-02`、`200e-3`、`1.5`）。
+  - `Custom Expr` 自定义表达式框（输入非空内容自动切到 `Custom` 模式，内置 AST 安全校验）：
+    - 可用变量：极性标志 `nmos` / `pmos`（布尔）、`is_nmos` / `is_pmos`（`1`/`0`）、`pol`（NMOS `+1` / PMOS `-1`）；原始带符号 SI 电压 `vds` / `vdsat` / `vgs` / `vth` / `ids`；极性归正量 `vds_eff` / `vdsat_eff` / `vgs_eff` / `vth_eff` / `vov` / `margin` / `ratio`；其他 `gm` / `gds` / `gmoverid` / `region` / `thresh`；函数 `abs()`（也支持 `|x|` 简写）、`min()`、`max()`、`sqrt()`；逻辑符 `&&`/`and`、`||`/`or`、`!`/`not`。
+    - **数值表达式**（如 `pol * (vds - 1.2*vdsat)` 或 `|vdsat|`）：结果直接显示在 `Margin(V)` 列并与 `Op` + `Thresh` 比较决定 `WARN`。
+    - **布尔判断语句**（如 `(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)`）：直接为 NMOS 与 PMOS 设定不同公式与不同裕量阈值，触发即为 `WARN`！
+- **第 4 行（模块白名单 / 黑名单与快捷筛选）**：
+  - `Include`（白名单）：只显示匹配的模块/器件（逗号、分号或空格分隔，大小写不敏感，如 `I_EA, I_BGR`）；
+  - `Exclude`（黑名单）：屏蔽预期非饱和器件（如 `I_DIG, MN_SU, MN_PULL`）；
+  - `Apply` / `Reset`：应用或一键恢复默认条件（`Vds-Vdsat(V)[N+/P-] < 5.000e-02`）；
+  - `FLAG + WARN`：一键只看非饱和区（`FLAG`）和低裕量预警（`WARN`）器件；
+  - `Only FLAG`：一键只看硬性非饱和区（`region != 2`）器件。
+- **第 5 行（实时统计栏）**：实时显示 `Showing X / Y rows | FLAG (region != 2): N | WARN (<当前规则>): W | OK: M`。
+- **第 6 行（15 列统一 SI 科学计数法主表格）**：自动占据窗口全部剩余宽、高空间，点击任意列头即可升/降序排序。包含列：
+  `Status`、`Corner`、`Hierarchy / device`、`Model`、`Type`（`NMOS`/`PMOS`）、`Region`、`Margin(V)`、`Ids`、`Vgs`、`Vds`、`Vth`、`Vdsat`、`Gm`、`Gds`、`Gm/Id`（所有电学列统一采用 SI 科学计数法）。
+- **第 7 行（底部操作按钮栏，按 `2:1:1:1:1` 随宽自适应）**：
   - **`Open / Highlight selected`**：根据当前选中行的层次路径，自动从当前 ADE Testbench（或已打开原理图）逐级下钻，打开包含该 MOS 管的最深层原理图窗口并选中高亮目标器件（自动兼容实例名大小写差异，如 `I_ea` -> `I_EA`，并支持中间子模块被展平时的末级器件兜底匹配）。
   - **`Close`**：关闭报告窗口。
   - **`Minimize`**：隐藏窗口但保留全部当前数据与筛选状态（UI 版点击任意 `MOS` 按钮恢复；CIW 版运行 `VBRMOSRegionReportShowHidden()` 或 `VBRMOSRegionReportOpen()` 恢复）。

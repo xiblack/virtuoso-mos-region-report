@@ -33,6 +33,8 @@ Key CIW commands:
 - `VBRMOSRegionReportFromRun(runDir outDir)` — parse `<runDir>/run.raw/dcOpInfo.info`.
 - `VBRMOSRegionReportAuto(runRoot outDir)` — find and parse the newest `dcOpInfo.info` under `runRoot`.
 - `VBRMOSRegionReportShowTable(outDir)` — open the adaptive report table for an existing `<outDir>/mos_regions.csv`.
+- `VBRMOSRegionSetMarginRule(rule op thresh [expr])` — customize the saturation headroom `WARN` rule/operator/threshold/expression (NMOS `+` / PMOS `-` sign-aware, SI Volts).
+- `VBRMOSRegionReportShowHelp([topic])` — open the built-in GUI Help & Usage Guide (`"guide"`, `"warn"`, `"expr"`, `"filter"`).
 - `VBRMOSRegionReportOpenPath("I_DUT.I_EA.M6")` — jump to the containing schematic and highlight the MOS instance.
 - `VBRMOSRegionReportHelp()` — print the CIW command cheat-sheet.
 
@@ -53,8 +55,9 @@ After loading (or adding to `~/.cdsinit`), all entry points work with one click:
 
 - **Binary & ASCII PSF support**: automatically detects binary PSF (`BINPSF`) from ADE XL / Maestro and converts transparently via Cadence `psf -i <in> -o <out>`.
 - **Multi-corner `.rdb` resolution**: discovers all `**/psf/dcOpInfo.info` and `**/run.raw/dcOpInfo.info` under a history directory and maps `pointID` -> exact corner name (`Nominal`, `FF_27`, `SS_27`, etc.) from `.rdb` SQLite metadata.
-- **Adaptive responsive report window**: built on IC617 `hiCreateLayoutForm` box layouts; all buttons, filters, and the 12-column sortable table dynamically adapt to window size and screen resolution (`hiGetMaxScreenCoords()`).
-- **Single-window live filtering**: filter by `Corner`, `Status` (`All`/`FLAG`/`OK`), `Model`, `Region`, `Device` substring, plus `Only FLAG (region != 2)` and `Show All`.
+- **Adaptive responsive report window**: built on IC617 `hiCreateLayoutForm` box layouts; all buttons, filters, custom `WARN Rule` bar, and the 15-column sortable table (unified SI scientific notation with `Type` `NMOS`/`PMOS`, `Margin(V)`, and `Vdsat`) dynamically adapt to window size and screen resolution (`hiGetMaxScreenCoords()`).
+- **Customizable NMOS/PMOS sign-aware saturation margin warnings (`WARN`)**: distinguishes NMOS (`Vds - Vdsat`) vs PMOS (`Vdsat - Vds`) polarity signs without unsigned `abs()` masking reverse bias. Supports 5 built-in presets (`Vds-Vdsat(V)[N+/P-]`, `Vds-Vov(V)[N+/P-]`, `Vgs-Vth(V)[N+/P-]`, `Vds/Vdsat[N+/P-]`, `gm/Id(1/V)`), selectable operator (`<`/`<=`/`>`/`>=`), custom SI threshold (default `5.000e-02` V), and safe AST-validated `Custom` expressions (e.g. `(nmos && vds - vdsat < 200e-3) || (pmos && vdsat - vds < 800e-3)` or `|vdsat|`), recomputing live in Virtuoso without re-running Python.
+- **Whitelist / Blacklist subblock filtering (`Include` / `Exclude`)**: filter by `Corner`, `Status` (`All`/`FLAG+WARN`/`FLAG`/`WARN`/`OK`), `Model`, `Region`, `Include` whitelist and `Exclude` blacklist (comma/semicolon/space-separated case-insensitive substrings, e.g. `I_DIG, MN_SU, MN_PULL`), plus `FLAG + WARN` and `Only FLAG` quick buttons. Also supported in Python CLI (`--margin-rule`, `--margin-op`, `--margin-val`, `--margin-expr`, `--include`, `--exclude`) and live HTML report.
 - **Cross-hierarchy schematic highlight**: opens the deepest containing schematic from the active testbench, handles case-insensitive instance names and flattened subblocks, and selects the MOS device.
 - **Signal-safe execution & FUSE protection**: uses `ipcBeginProcess`/`ipcWait` (immune to Virtuoso `SIGALRM`/`SIGCHLD` interrupting `system()` with `-1`) and prefers a local Linux mirror (`~/.vbr_mos_region_report/scripts/report_mos_regions.py`) when available.
 

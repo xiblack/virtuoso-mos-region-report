@@ -4,10 +4,12 @@ report every MOS instance across single runs or multi-corner ADE XL / Maestro
 simulation histories. Compatible with Python 3.6+ (including CentOS/RHEL EDA hosts)."""
 
 import argparse
+import ast
 import csv
 import html
 import json
 import math
+import operator
 import os
 import re
 import shutil
@@ -213,11 +215,376 @@ def infer_corner_and_test(src, history_dir, rdb_corners):
     return src.parent.parent.name, test_name
 
 
-def parse_sources(sources, history_dir=None, rdb_path=None):
+def parse_tokens(spec):
+    if not spec:
+        return []
+    return [t.strip().lower() for t in re.split(r"[\s,;]+", spec) if t.strip()]
+
+
+def matches_include_exclude(path, include_tokens, exclude_tokens):
+    low = (path or "").lower()
+    if include_tokens and not any(tok in low for tok in include_tokens):
+        return False
+    if exclude_tokens and any(tok in low for tok in exclude_tokens):
+        return False
+    return True
+
+
+RULE_LABELS = {
+    "vds_vdsat": "Vds-Vdsat(V)[N+/P-]",
+    "vds_vov": "Vds-Vov(V)[N+/P-]",
+    "vov": "Vgs-Vth(V)[N+/P-]",
+    "vds_ratio": "Vds/Vdsat[N+/P-]",
+    "gmoverid": "gm/Id(1/V)",
+    "custom": "Custom",
+}
+
+_LABEL_TO_RULE = {v.lower(): k for k, v in RULE_LABELS.items()}
+for _k in list(RULE_LABELS.keys()):
+    _LABEL_TO_RULE[_k] = _k
+# Backward-compatible aliases
+_LABEL_TO_RULE.update({
+    "|vds|-|vdsat|(mv)": "vds_vdsat",
+    "vds-vdsat(mv)[n+/p-]": "vds_vdsat",
+    "|vds|/|vdsat|": "vds_ratio",
+    "|vds|-|vov|(mv)": "vds_vov",
+    "vds-vov(mv)[n+/p-]": "vds_vov",
+    "|vgs|-|vth|(mv)": "vov",
+    "vgs-vth(mv)[n+/p-]": "vov",
+})
+
+
+def detect_mos_type(model, instance="", vth=None, vdsat=None, ids=None):
+    """Classify a MOS device as 'PMOS' or 'NMOS' for sign-aware checks."""
+    m = (model or "").strip().lower()
+    if re.search(r"(pmos|pfet|pch)", m) or re.match(
+        r"^p([0-9_]|svt|lvt|hvt|ulvt|rvt|io|core|hv|lv)", m
+    ):
+        return "PMOS"
+    if re.search(r"(nmos|nfet|nch)", m) or re.match(
+        r"^n([0-9_]|svt|lvt|hvt|ulvt|rvt|io|core|hv|lv|at)", m
+    ):
+        return "NMOS"
+    inst = (instance or "").strip().lower()
+    if re.match(r"^mp($|[0-9_])", inst):
+        return "PMOS"
+    if re.match(r"^mn($|[0-9_])", inst):
+        return "NMOS"
+    if _finite(vth) and abs(vth) > 1e-6:
+        return "PMOS" if vth < 0 else "NMOS"
+    if _finite(vdsat) and abs(vdsat) > 1e-6:
+        return "PMOS" if vdsat < 0 else "NMOS"
+    if _finite(ids) and abs(ids) > 1e-15:
+        return "PMOS" if ids < 0 else "NMOS"
+    return "NMOS"
+
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+}
+_SAFE_UNARYOPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Not: operator.not_,
+}
+_SAFE_CMPOPS = {
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+}
+_SAFE_FUNCS = {
+    "abs": abs,
+    "min": min,
+    "max": max,
+    "sqrt": math.sqrt,
+}
+_OP_FUNCS = {
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+
+
+def normalize_rule_name(rule):
+    key = (rule or "vds_vdsat").strip().lower()
+    return _LABEL_TO_RULE.get(key, "vds_vdsat")
+
+
+def normalize_op_name(op):
+    s = (op or "<").strip()
+    return s if s in _OP_FUNCS else "<"
+
+
+def _normalize_expr_for_python(expr):
+    s = (expr or "").strip()
+    if not s:
+        return ""
+    # Protect logical OR '||' before converting mathematical '|expr|' to 'abs(expr)'
+    s = s.replace("||", " __OR__ ")
+    s = re.sub(r"\|([^|]+)\|", r"abs(\1)", s)
+    s = s.replace("__OR__", " or ").replace("&&", " and ")
+    s = re.sub(r"!(?!=)", " not ", s)
+    return s
+
+
+def _eval_ast_node(node, env):
+    if isinstance(node, ast.Expression):
+        return _eval_ast_node(node.body, env)
+    if hasattr(ast, "Constant") and isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float, bool)):
+            return node.value
+        raise ValueError("Unsupported constant")
+    if isinstance(node, ast.Num):
+        return node.n
+    if hasattr(ast, "NameConstant") and isinstance(node, ast.NameConstant):
+        if isinstance(node.value, bool):
+            return node.value
+        raise ValueError("Unsupported name constant")
+    if isinstance(node, ast.Name):
+        name = node.id.lower()
+        if name in env:
+            val = env[name]
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                raise ValueError("NaN variable: %s" % name)
+            return val
+        raise ValueError("Unknown variable: %s" % node.id)
+    if isinstance(node, ast.UnaryOp):
+        op_fn = _SAFE_UNARYOPS.get(type(node.op))
+        if not op_fn:
+            raise ValueError("Unsupported unary operator")
+        return op_fn(_eval_ast_node(node.operand, env))
+    if isinstance(node, ast.BinOp):
+        op_fn = _SAFE_BINOPS.get(type(node.op))
+        if not op_fn:
+            raise ValueError("Unsupported binary operator")
+        left = float(_eval_ast_node(node.left, env))
+        right = float(_eval_ast_node(node.right, env))
+        return op_fn(left, right)
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            res = True
+            for v in node.values:
+                res = bool(_eval_ast_node(v, env))
+                if not res:
+                    return False
+            return True
+        if isinstance(node.op, ast.Or):
+            for v in node.values:
+                if bool(_eval_ast_node(v, env)):
+                    return True
+            return False
+        raise ValueError("Unsupported boolean operator")
+    if isinstance(node, ast.Compare):
+        left = _eval_ast_node(node.left, env)
+        for op_node, comp in zip(node.ops, node.comparators):
+            op_fn = _SAFE_CMPOPS.get(type(op_node))
+            if not op_fn:
+                raise ValueError("Unsupported comparison operator")
+            right = _eval_ast_node(comp, env)
+            if not op_fn(left, right):
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name):
+            raise ValueError("Unsupported call target")
+        fn = _SAFE_FUNCS.get(node.func.id.lower())
+        if not fn:
+            raise ValueError("Unsupported function: %s" % node.func.id)
+        args = [_eval_ast_node(a, env) for a in node.args]
+        return fn(*args)
+    raise ValueError("Unsupported expression node: %s" % type(node).__name__)
+
+
+def compile_custom_expr(expr):
+    py_expr = _normalize_expr_for_python(expr)
+    if not py_expr:
+        return None
+    return ast.parse(py_expr, mode="eval")
+
+
+def fmt_sci(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and math.isnan(v):
+        return "NaN"
+    return ("%.4e" % v) if isinstance(v, (int, float)) else str(v)
+
+
+def describe_margin_rule(rule="vds_vdsat", op="<", val=0.05, expr="", expr_err=False):
+    rkey = normalize_rule_name(rule)
+    op = normalize_op_name(op)
+    if rkey == "custom" and expr_err:
+        return "Custom [invalid expr]"
+    if rkey == "custom" and (expr or "").strip():
+        clean = (expr or "").strip()
+        if any(tok in clean for tok in ("<", ">", "==", "!=", "&&", "||", " and ", " or ")):
+            return "Custom: %s" % clean
+        return "Custom(%s) %s %.3e" % (clean, op, val)
+    lbl = RULE_LABELS.get(rkey, "Vds-Vdsat(V)[N+/P-]")
+    return "%s %s %.3e" % (lbl, op, val)
+
+
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isnan(v) and not math.isinf(v)
+
+
+def enrich_margin_and_status(
+    rows,
+    margin_val=0.05,
+    margin_rule="vds_vdsat",
+    margin_op="<",
+    margin_expr="",
+):
+    """Compute PMOS/NMOS sign-aware saturation margin metrics (SI Volts) and
+    status (FLAG / WARN / OK) using a preset rule or custom expression.
+
+    Sign convention (Spectre dcOpInfo, SI Volts):
+      NMOS (pol = +1): Vds > 0, Vdsat > 0, Vgs > 0, Vth > 0 -> margin = Vds - Vdsat
+      PMOS (pol = -1): Vds < 0, Vdsat < 0, Vgs < 0, Vth < 0 -> margin = Vdsat - Vds
+    """
+    rkey = normalize_rule_name(margin_rule)
+    op = normalize_op_name(margin_op)
+    cmp_fn = _OP_FUNCS[op]
+    compiled_expr = None
+    expr_err = False
+    if rkey == "custom" and (margin_expr or "").strip():
+        try:
+            compiled_expr = compile_custom_expr(margin_expr)
+        except Exception:
+            compiled_expr = None
+            expr_err = True
+
+    for r in rows:
+        vds = r.get("vds")
+        vdsat = r.get("vdsat")
+        vgs = r.get("vgs")
+        vth = r.get("vth")
+        ids = r.get("ids")
+        gm = r.get("gm")
+        gds = r.get("gds")
+        gmoverid = r.get("gmoverid")
+        reg = r.get("region")
+
+        mos_type = detect_mos_type(
+            r.get("model", ""), r.get("instance", ""), vth=vth, vdsat=vdsat, ids=ids
+        )
+        is_pmos = mos_type == "PMOS"
+        pol = -1.0 if is_pmos else 1.0
+        r["mos_type"] = mos_type
+
+        margin_v = None
+        ratio = None
+        vov = None
+        if _finite(vds) and _finite(vdsat):
+            vds_eff = pol * vds
+            vdsat_eff = pol * vdsat
+            margin_v = vds_eff - vdsat_eff
+            if vdsat_eff > 1e-12:
+                ratio = vds_eff / vdsat_eff
+            else:
+                ratio = 999.0 if vds_eff >= 0.0 else -999.0
+        if _finite(vgs) and _finite(vth):
+            vov = pol * (vgs - vth)
+
+        r["vds_margin"] = margin_v
+
+        metric = margin_v
+        is_warn = False
+
+        if rkey == "vds_vdsat":
+            metric = margin_v
+            if _finite(metric):
+                is_warn = cmp_fn(metric, margin_val)
+        elif rkey == "vds_ratio":
+            metric = ratio
+            if _finite(metric):
+                is_warn = cmp_fn(metric, margin_val)
+        elif rkey == "vds_vov":
+            if _finite(vds) and _finite(vov):
+                metric = pol * vds - vov
+                is_warn = cmp_fn(metric, margin_val)
+        elif rkey == "vov":
+            if _finite(vov):
+                metric = vov
+                is_warn = cmp_fn(metric, margin_val)
+        elif rkey == "gmoverid":
+            metric = gmoverid
+            if _finite(metric):
+                is_warn = cmp_fn(metric, margin_val)
+        elif rkey == "custom" and compiled_expr is not None:
+            env = {
+                "vds": vds,
+                "vdsat": vdsat,
+                "vgs": vgs,
+                "vth": vth,
+                "vov": vov,
+                "vds_eff": (pol * vds) if _finite(vds) else None,
+                "vdsat_eff": (pol * vdsat) if _finite(vdsat) else None,
+                "vgs_eff": (pol * vgs) if _finite(vgs) else None,
+                "vth_eff": (pol * vth) if _finite(vth) else None,
+                "pol": pol,
+                "sign": pol,
+                "nmos": not is_pmos,
+                "pmos": is_pmos,
+                "is_nmos": 0 if is_pmos else 1,
+                "is_pmos": 1 if is_pmos else 0,
+                "ids": ids,
+                "id": ids,
+                "gm": gm,
+                "gds": gds,
+                "gmoverid": gmoverid,
+                "region": reg,
+                "margin": margin_v,
+                "ratio": ratio,
+                "thresh": margin_val,
+            }
+            try:
+                val = _eval_ast_node(compiled_expr, env)
+                if isinstance(val, bool):
+                    metric = margin_v
+                    is_warn = val
+                elif _finite(val):
+                    metric = float(val)
+                    is_warn = cmp_fn(metric, margin_val)
+            except Exception:
+                metric = margin_v
+                is_warn = False
+
+        r["margin_metric"] = metric
+        if reg != 2:
+            r["status"] = "FLAG"
+        elif is_warn:
+            r["status"] = "WARN"
+        else:
+            r["status"] = "OK"
+    return rows
+
+
+def parse_sources(
+    sources,
+    history_dir=None,
+    rdb_path=None,
+    margin_val=0.05,
+    margin_rule="vds_vdsat",
+    margin_op="<",
+    margin_expr="",
+    include_spec="",
+    exclude_spec="",
+):
     rdb_corners = load_rdb_point_corners(rdb_path)
     meta_pairs = [infer_corner_and_test(src, history_dir, rdb_corners) for src in sources]
     distinct_tests = {t for _, t in meta_pairs if t}
     multi_test = len(distinct_tests) > 1
+    inc_toks = parse_tokens(include_spec)
+    exc_toks = parse_tokens(exclude_spec)
 
     all_rows = []
     dev_types = set()
@@ -229,18 +596,53 @@ def parse_sources(sources, history_dir=None, rdb_path=None):
         if not schemas:
             continue
         rows = records(text, schemas)
+        filtered_rows = []
         for row in rows:
+            if not matches_include_exclude(row.get("path", ""), inc_toks, exc_toks):
+                continue
             row["corner"] = label
             row["test"] = test_name
             dev_types.add(row.get("device_type", "bsim3v3"))
-        if rows and label not in corners_seen:
+            filtered_rows.append(row)
+        if filtered_rows and label not in corners_seen:
             corners_seen.append(label)
-        all_rows.extend(rows)
+        all_rows.extend(filtered_rows)
+    enrich_margin_and_status(
+        all_rows,
+        margin_val=margin_val,
+        margin_rule=margin_rule,
+        margin_op=margin_op,
+        margin_expr=margin_expr,
+    )
     return all_rows, corners_seen, sorted(dev_types)
 
 
-def write_outputs(out, rows, source_desc, corners, dev_types, history_name="", design=""):
+def write_outputs(
+    out,
+    rows,
+    source_desc,
+    corners,
+    dev_types,
+    history_name="",
+    design="",
+    margin_val=0.05,
+    margin_rule="vds_vdsat",
+    margin_op="<",
+    margin_expr="",
+    include_spec="",
+    exclude_spec="",
+):
     out.mkdir(parents=True, exist_ok=True)
+    rkey = normalize_rule_name(margin_rule)
+    op = normalize_op_name(margin_op)
+    expr_err = False
+    if rkey == "custom" and (margin_expr or "").strip():
+        try:
+            compile_custom_expr(margin_expr)
+        except Exception:
+            expr_err = True
+    rule_desc = describe_margin_rule(rkey, op, margin_val, margin_expr, expr_err=expr_err)
+
     keys = [
         "path",
         "hierarchy",
@@ -257,22 +659,35 @@ def write_outputs(out, rows, source_desc, corners, dev_types, history_name="", d
         "gds",
         "gmoverid",
         "corner",
+        "vds_margin",
+        "status",
+        "mos_type",
     ]
     with (out / "mos_regions.csv").open("w", newline="\n") as f:
         w = csv.DictWriter(f, fieldnames=keys, lineterminator="\n")
         w.writeheader()
         w.writerows({k: fmt(r.get(k)) for k in keys} for r in rows)
 
-    bad = [r for r in rows if r.get("region") != 2]
+    bad = [r for r in rows if r.get("status") == "FLAG"]
+    warns = [r for r in rows if r.get("status") == "WARN"]
     meta = {
         "source": source_desc,
         "design": design,
         "history": history_name,
         "device_type": ",".join(dev_types) if dev_types else "bsim3v3",
+        "margin_rule": rkey,
+        "margin_op": op,
+        "margin_val": margin_val,
+        "margin_expr": margin_expr,
+        "margin_rule_desc": rule_desc,
+        "display_format": "scientific_SI",
+        "include": include_spec,
+        "exclude": exclude_spec,
         "corner_count": len(corners),
         "corners": corners,
         "mos_count": len(rows),
         "non_region2_count": len(bad),
+        "low_margin_warn_count": len(warns),
         "records": rows,
     }
     (out / "mos_regions.json").write_text(
@@ -281,46 +696,175 @@ def write_outputs(out, rows, source_desc, corners, dev_types, history_name="", d
 
     title_suffix = " - ".join(x for x in (design, history_name) if x)
     title = ("MOS DC operating regions (%s)" % title_suffix) if title_suffix else "MOS DC operating regions"
+    rule_opts = "".join(
+        '<option value="%s"%s>%s</option>'
+        % (k, " selected" if k == rkey else "", html.escape(lbl))
+        for k, lbl in RULE_LABELS.items()
+    )
+    op_opts = "".join(
+        '<option value="%s"%s>%s</option>'
+        % (html.escape(o), " selected" if o == op else "", html.escape(o))
+        for o in ("<", "<=", ">", ">=")
+    )
+    html_cols = [
+        ("status", "Status"),
+        ("corner", "Corner"),
+        ("path", "Hierarchy / device"),
+        ("model", "Model"),
+        ("mos_type", "Type"),
+        ("region", "Region"),
+        ("margin_metric", "Margin(V)"),
+        ("ids", "Ids"),
+        ("vgs", "Vgs"),
+        ("vds", "Vds"),
+        ("vth", "Vth"),
+        ("vdsat", "Vdsat"),
+        ("gm", "Gm"),
+        ("gds", "Gds"),
+        ("gmoverid", "Gm/Id"),
+    ]
+    sci_cols = {"margin_metric", "ids", "vgs", "vds", "vth", "vdsat", "gm", "gds", "gmoverid"}
     head = (
         '<!doctype html><meta charset="utf-8"><title>%s</title>'
         "<style>body{font:14px sans-serif;margin:24px}table{border-collapse:collapse;width:100%%}"
         "th,td{border:1px solid #ccc;padding:5px;text-align:right}th{background:#eee;position:sticky;top:0}"
-        "td:first-child,td:nth-child(2),td:nth-child(3),td:nth-child(4),td:last-child{text-align:left}"
-        ".bad{background:#ffd9d9}.ok{background:#eaffea}button,input{margin:4px;padding:6px}</style>"
+        "td:nth-child(1),td:nth-child(2),td:nth-child(3),td:nth-child(4),td:nth-child(5){text-align:left}"
+        ".bad{background:#ffd9d9}.warn{background:#fff3cd}.ok{background:#eaffea}"
+        "button,input,select{margin:4px;padding:6px}.bar{margin:6px 0}</style>"
         "<h1>%s</h1>"
     ) % (html.escape(title), html.escape(title))
     head += (
-        "<p>Source: <code>%s</code> | Corners: %d | MOS rows: %d | region != 2: <b>%d</b></p>"
-        '<button onclick="showBad()">Show region != 2</button>'
-        '<button onclick="showAll()">Show all</button>'
-        '<input id="q" placeholder="filter corner/hierarchy/instance/model" oninput="filterText()">'
+        '<p id="summary">Source: <code>%s</code> | Corners: %d | MOS rows: %d | '
+        'FLAG (region != 2): <b>%d</b> | WARN (%s): <b>%d</b></p>'
+        '<div class="bar">'
+        '<button onclick="setMode(\'issues\')">FLAG + WARN</button>'
+        '<button onclick="setMode(\'flag\')">Only FLAG</button>'
+        '<button onclick="setMode(\'warn\')">Only WARN</button>'
+        '<button onclick="setMode(\'all\')">Show All</button>'
+        '<button onclick="toggleHelp()">Help / Guide</button>'
+        ' Include: <input id="inc" value="%s" placeholder="e.g. I_EA, I_BGR" oninput="applyAll()">'
+        ' Exclude: <input id="exc" value="%s" placeholder="e.g. I_DIG, MN_SU" oninput="applyAll()">'
+        '</div><div class="bar">'
+        'WARN Rule: <select id="rule" onchange="onRuleChange()">%s</select>'
+        ' Op: <select id="op" onchange="applyAll()">%s</select>'
+        ' Thresh: <input id="mv" type="text" value="%.3e" style="width:90px" oninput="applyAll()">'
+        ' Custom Expr: <input id="expr" value="%s" style="width:380px" placeholder="(nmos && vds - vdsat < 50e-3) || (pmos && vdsat - vds < 50e-3)" oninput="onExprEdit()">'
+        '</div>'
+        '<div id="helpbox" style="display:none;background:#f8f9fa;border:1px solid #cbd5e1;padding:12px;margin:8px 0;font-size:13px;line-height:1.5">'
+        '<b>Quick Guide:</b> <code>FLAG</code> = <code>region != 2</code> (0=cutoff, 1=triode, 2=sat, 3=subth, 4=breakdown); '
+        '<code>WARN</code> = <code>region == 2</code> failing the active saturation margin rule (SI Volts, scientific notation).<br>'
+        '<b>NMOS/PMOS Sign Convention:</b> NMOS (<code>pol=+1</code>): <code>Vds &gt; 0, Vdsat &gt; 0</code> &rarr; <code>margin = Vds - Vdsat</code>; '
+        'PMOS (<code>pol=-1</code>): <code>Vds &lt; 0, Vdsat &lt; 0</code> &rarr; <code>margin = Vdsat - Vds = (-Vds) - (-Vdsat)</code>.<br>'
+        '<b>Custom Expr Variables:</b> <code>nmos</code>, <code>pmos</code>, <code>pol</code> (+1/-1), '
+        '<code>vds</code>, <code>vdsat</code>, <code>vgs</code>, <code>vth</code>, <code>vov</code>, '
+        '<code>vds_eff</code>, <code>vdsat_eff</code>, <code>margin</code>, <code>ratio</code>, <code>ids</code>, <code>gm</code>, <code>gds</code>, <code>gmoverid</code>, <code>region</code>, <code>thresh</code>; '
+        'functions: <code>abs()</code> / <code>|x|</code>, <code>min()</code>, <code>max()</code>, <code>sqrt()</code>; logic: <code>&amp;&amp;/and</code>, <code>||/or</code>, <code>!/not</code>.<br>'
+        '<b>Examples:</b> <code>(nmos &amp;&amp; vds - vdsat &lt; 200e-3) || (pmos &amp;&amp; vdsat - vds &lt; 800e-3)</code> | '
+        '<code>pol * (vds - 1.2*vdsat)</code> (compared with Op + Thresh) | <code>|vdsat|</code>.<br>'
+        '<b>Include / Exclude:</b> comma, semicolon, or space-separated case-insensitive substrings (e.g. Exclude: <code>I_DIG, MN_SU, MN_PULL</code>).'
+        '</div>'
         '<table id="t"><thead><tr>%s</tr></thead><tbody>'
     ) % (
         html.escape(source_desc),
         len(corners),
         len(rows),
         len(bad),
-        "".join("<th>%s</th>" % k for k in keys),
+        html.escape(rule_desc),
+        len(warns),
+        html.escape(include_spec),
+        html.escape(exclude_spec),
+        rule_opts,
+        op_opts,
+        margin_val,
+        html.escape(margin_expr),
+        "".join("<th>%s</th>" % html.escape(lbl) for _, lbl in html_cols),
     )
     for r in rows:
-        cls = "bad" if r.get("region") != 2 else "ok"
-        search = (r["path"] + " " + r["model"] + " " + r.get("corner", "")).lower()
-        head += (
-            '<tr class="%s" data-region="%s" data-text="%s">%s</tr>'
-            % (
-                cls,
-                r.get("region"),
-                html.escape(search),
-                "".join("<td>%s</td>" % html.escape(fmt(r.get(k))) for k in keys),
-            )
+        st = r.get("status", "OK")
+        cls = "bad" if st == "FLAG" else ("warn" if st == "WARN" else "ok")
+        search = (r["path"] + " " + r["model"] + " " + r.get("mos_type", "") + " " + r.get("corner", "")).lower()
+        row_attrs = (
+            'data-region="%s" data-mostype="%s" data-vds="%s" data-vdsat="%s" data-vgs="%s" '
+            'data-vth="%s" data-ids="%s" data-gm="%s" data-gds="%s" data-gmoverid="%s" data-text="%s"'
+        ) % (
+            r.get("region"),
+            r.get("mos_type", "NMOS"),
+            fmt(r.get("vds")),
+            fmt(r.get("vdsat")),
+            fmt(r.get("vgs")),
+            fmt(r.get("vth")),
+            fmt(r.get("ids")),
+            fmt(r.get("gm")),
+            fmt(r.get("gds")),
+            fmt(r.get("gmoverid")),
+            html.escape(search),
         )
+        cells = []
+        for k, _ in html_cols:
+            val = r.get(k)
+            if k in sci_cols and _finite(val):
+                cells.append("<td>%s</td>" % fmt_sci(val))
+            else:
+                cells.append("<td>%s</td>" % html.escape(fmt(val)))
+        head += '<tr class="%s" %s>%s</tr>' % (cls, row_attrs, "".join(cells))
     head += (
         "</tbody></table><script>"
-        "function showBad(){document.querySelectorAll('tbody tr').forEach(x=>x.style.display=x.dataset.region==='2'?'none':'');}"
-        "function showAll(){document.querySelectorAll('tbody tr').forEach(x=>x.style.display='');}"
-        "function filterText(){let q=document.getElementById('q').value.toLowerCase();"
-        "document.querySelectorAll('tbody tr').forEach(x=>x.style.display=x.dataset.text.includes(q)?'':'none');}"
-        "showBad();</script>"
+        "let mode='issues';"
+        "const DEF={vds_vdsat:['<','5.000e-02'],vds_vov:['<','5.000e-02'],vov:['<','5.000e-02'],vds_ratio:['<','1.200e+00'],gmoverid:['>','2.000e+01']};"
+        "function toks(v){return v.toLowerCase().split(/[\\s,;]+/).filter(Boolean);}"
+        "function setMode(m){mode=m;applyAll();}"
+        "function toggleHelp(){const el=document.getElementById('helpbox');el.style.display=el.style.display==='none'?'block':'none';}"
+        "function onRuleChange(){const r=document.getElementById('rule').value;"
+        "if(DEF[r]){document.getElementById('op').value=DEF[r][0];document.getElementById('mv').value=DEF[r][1];}"
+        "else if(r==='custom'&&!document.getElementById('expr').value.trim()){"
+        "document.getElementById('expr').value='(nmos && vds - vdsat < 50e-3) || (pmos && vdsat - vds < 50e-3)';}"
+        "applyAll();}"
+        "function onExprEdit(){if(document.getElementById('expr').value.trim())document.getElementById('rule').value='custom';applyAll();}"
+        "function cmp(a,op,b){return op==='<'?a<b:(op==='<='?a<=b:(op==='>'?a>b:a>=b));}"
+        "function evalCustom(expr,e){"
+        "let s=expr.toLowerCase().replace(/\\|\\|/g,' __OR__ ').replace(/\\|([^|]+)\\|/g,'abs($1)').replace(/__OR__/g,'||').replace(/\\band\\b/g,'&&').replace(/\\bor\\b/g,'||').replace(/\\bnot\\b/g,'!');"
+        "if(!/^[a-z0-9_+\\-*/().<>=!&|\\s]+$/.test(s))return null;"
+        "const fn=new Function('vds','vdsat','vgs','vth','vov','vds_eff','vdsat_eff','vgs_eff','vth_eff',"
+        "'pol','sign','nmos','pmos','is_nmos','is_pmos','ids','id','gm','gds','gmoverid','region','margin','ratio','thresh','abs','min','max','sqrt','return ('+s+');');"
+        "return fn(e.vds,e.vdsat,e.vgs,e.vth,e.vov,e.vds_eff,e.vdsat_eff,e.vgs_eff,e.vth_eff,"
+        "e.pol,e.pol,e.nmos,e.pmos,e.nmos?1:0,e.pmos?1:0,e.ids,e.ids,e.gm,e.gds,e.gmoverid,e.region,e.margin,e.ratio,e.thresh,Math.abs,Math.min,Math.max,Math.sqrt);}"
+        "function applyAll(){"
+        "const rule=document.getElementById('rule').value;"
+        "const op=document.getElementById('op').value;"
+        "let thresh=parseFloat(document.getElementById('mv').value);if(isNaN(thresh))thresh=0.05;"
+        "const expr=document.getElementById('expr').value.trim();"
+        "const inc=toks(document.getElementById('inc').value);"
+        "const exc=toks(document.getElementById('exc').value);"
+        "let shown=0,fCnt=0,wCnt=0,exprErr=false;"
+        "document.querySelectorAll('tbody tr').forEach(x=>{"
+        "const reg=parseInt(x.dataset.region,10);"
+        "const pmos=x.dataset.mostype==='PMOS',nmos=!pmos,pol=pmos?-1:1;"
+        "const vds=parseFloat(x.dataset.vds),vdsat=parseFloat(x.dataset.vdsat),vgs=parseFloat(x.dataset.vgs),vth=parseFloat(x.dataset.vth);"
+        "const vds_eff=pol*vds,vdsat_eff=pol*vdsat,vgs_eff=pol*vgs,vth_eff=pol*vth;"
+        "const ids=parseFloat(x.dataset.ids),gm=parseFloat(x.dataset.gm),gds=parseFloat(x.dataset.gds),gmoverid=parseFloat(x.dataset.gmoverid);"
+        "const margin=vds_eff-vdsat_eff;"
+        "const ratio=vdsat_eff>1e-12?(vds_eff/vdsat_eff):(vds_eff>=0?999:-999);"
+        "const vov=pol*(vgs-vth);"
+        "let metric=margin,warn=false;"
+        "if(rule==='vds_vdsat'){metric=margin;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
+        "else if(rule==='vds_ratio'){metric=ratio;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
+        "else if(rule==='vds_vov'){metric=vds_eff-vov;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
+        "else if(rule==='vov'){metric=vov;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
+        "else if(rule==='gmoverid'){metric=gmoverid;warn=!isNaN(metric)&&cmp(metric,op,thresh);}"
+        "else if(rule==='custom'&&expr){try{const v=evalCustom(expr,{vds,vdsat,vgs,vth,vov,vds_eff,vdsat_eff,vgs_eff,vth_eff,pol,nmos,pmos,ids,gm,gds,gmoverid,region:reg,margin,ratio,thresh});"
+        "if(v===null){exprErr=true;warn=false;}else if(typeof v==='boolean'){metric=margin;warn=v;}else if(typeof v==='number'&&isFinite(v)){metric=v;warn=cmp(v,op,thresh);}}catch(e){exprErr=true;warn=false;}}"
+        "const st=reg!==2?'FLAG':(warn?'WARN':'OK');"
+        "x.className=st==='FLAG'?'bad':(st==='WARN'?'warn':'ok');"
+        "x.cells[0].textContent=st;"
+        "x.cells[6].textContent=isNaN(metric)?'':metric.toExponential(4);"
+        "const txt=x.dataset.text;"
+        "const okMode=(mode==='all')||(mode==='issues'&&st!=='OK')||(mode==='flag'&&st==='FLAG')||(mode==='warn'&&st==='WARN');"
+        "const okInc=!inc.length||inc.some(t=>txt.includes(t));"
+        "const okExc=!exc.length||!exc.some(t=>txt.includes(t));"
+        "const vis=okMode&&okInc&&okExc;x.style.display=vis?'':'none';"
+        "if(vis){shown++;if(st==='FLAG')fCnt++;else if(st==='WARN')wCnt++;}});"
+        "document.getElementById('summary').innerHTML='Showing <b>'+shown+'</b> rows | FLAG: <b>'+fCnt+'</b> | WARN: <b>'+wCnt+'</b>'+(exprErr?' | <b style=\"color:#b91c1c\">Custom [invalid expr]</b>':'')+' (SI scientific notation, NMOS:+ / PMOS:-)';}"
+        "applyAll();</script>"
     )
     (out / "mos_regions.html").write_text(head)
 
@@ -329,23 +873,41 @@ def write_outputs(out, rows, source_desc, corners, dev_types, history_name="", d
         "Source: %s" % source_desc,
         "Corners: %d (%s)" % (len(corners), c_preview),
         "MOS count: %d" % len(rows),
-        "region != 2: %d" % len(bad),
+        "FLAG (region != 2): %d" % len(bad),
+        "WARN (%s): %d" % (rule_desc, len(warns)),
     ]
     for r in bad[:40]:
         lines.append(
-            "FLAG [%s] region=%s %s model=%s ids=%s vgs=%s vds=%s"
+            "FLAG [%s] %s region=%s metric=%s %s model=%s ids=%s vds=%s vdsat=%s"
             % (
                 r.get("corner", "nominal"),
+                r.get("mos_type", "NMOS"),
                 r["region"],
+                fmt_sci(r.get("margin_metric")),
                 r["path"],
                 r["model"],
-                fmt(r.get("ids")),
-                fmt(r.get("vgs")),
-                fmt(r.get("vds")),
+                fmt_sci(r.get("ids")),
+                fmt_sci(r.get("vds")),
+                fmt_sci(r.get("vdsat")),
             )
         )
-    if len(bad) > 40:
-        lines.append("... (%d more flagged rows; see CSV/HTML/Virtuoso table)" % (len(bad) - 40))
+    for r in warns[:40]:
+        lines.append(
+            "WARN [%s] %s region=%s metric=%s %s model=%s ids=%s vds=%s vdsat=%s"
+            % (
+                r.get("corner", "nominal"),
+                r.get("mos_type", "NMOS"),
+                r["region"],
+                fmt_sci(r.get("margin_metric")),
+                r["path"],
+                r["model"],
+                fmt_sci(r.get("ids")),
+                fmt_sci(r.get("vds")),
+                fmt_sci(r.get("vdsat")),
+            )
+        )
+    if len(bad) > 40 or len(warns) > 40:
+        lines.append("... (more FLAG/WARN rows in CSV/HTML/Virtuoso table)")
     (out / "mos_regions_summary.txt").write_text("\n".join(lines) + "\n")
     return lines
 
@@ -364,8 +926,41 @@ def main():
     ap.add_argument("--rdb", help="optional ADE XL / Maestro .rdb SQLite file for corner names")
     ap.add_argument("--history-name", default="", help="history label for metadata/title")
     ap.add_argument("--design", default="", help="lib/cell/view label for metadata/title")
+    ap.add_argument(
+        "--margin-rule",
+        default="vds_vdsat",
+        help="saturation warning criterion: vds_vdsat (default), vds_vov, vov, vds_ratio, gmoverid, or custom",
+    )
+    ap.add_argument(
+        "--margin-op",
+        default="<",
+        choices=["<", "<=", ">", ">="],
+        help="comparison operator for numeric margin rules (default: <)",
+    )
+    ap.add_argument(
+        "--margin-val",
+        type=float,
+        default=0.05,
+        help="threshold value in SI units (e.g. 50e-3 = 0.05 V for Vds-Vdsat, default: 0.05)",
+    )
+    ap.add_argument(
+        "--margin-expr",
+        default="",
+        help="custom numeric or boolean expression (SI Volts, variables: nmos,pmos,pol,vds,vdsat,vgs,vth,vov,ids,gm,gds,gmoverid,region,margin,ratio,thresh)",
+    )
+    ap.add_argument(
+        "--include",
+        default="",
+        help="comma/space-separated whitelist substrings for hierarchy/device",
+    )
+    ap.add_argument(
+        "--exclude",
+        default="",
+        help="comma/space-separated blacklist substrings for hierarchy/device (e.g. I_DIG,MN_SU)",
+    )
     a = ap.parse_args()
 
+    effective_rule = "custom" if a.margin_expr.strip() else a.margin_rule
     out = Path(a.out)
     if a.history_dir:
         hdir = Path(a.history_dir)
@@ -373,7 +968,17 @@ def main():
         if not sources:
             raise SystemExit("No psf/dcOpInfo.info or run.raw/dcOpInfo.info found under %s" % hdir)
         rdb_path = Path(a.rdb) if a.rdb else Path(str(hdir) + ".rdb")
-        rows, corners, dev_types = parse_sources(sources, history_dir=hdir, rdb_path=rdb_path)
+        rows, corners, dev_types = parse_sources(
+            sources,
+            history_dir=hdir,
+            rdb_path=rdb_path,
+            margin_val=a.margin_val,
+            margin_rule=effective_rule,
+            margin_op=a.margin_op,
+            margin_expr=a.margin_expr,
+            include_spec=a.include,
+            exclude_spec=a.exclude,
+        )
         if not rows:
             raise SystemExit("Found %d dcOpInfo.info file(s) under %s but no MOS records" % (len(sources), hdir))
         lines = write_outputs(
@@ -384,6 +989,12 @@ def main():
             dev_types=dev_types,
             history_name=a.history_name or hdir.name,
             design=a.design,
+            margin_val=a.margin_val,
+            margin_rule=effective_rule,
+            margin_op=a.margin_op,
+            margin_expr=a.margin_expr,
+            include_spec=a.include,
+            exclude_spec=a.exclude,
         )
         print("\n".join(lines))
         return
@@ -399,7 +1010,15 @@ def main():
     else:
         raise SystemExit("provide dcOpInfo path, --run-root, or --history-dir")
 
-    rows, corners, dev_types = parse_sources([src])
+    rows, corners, dev_types = parse_sources(
+        [src],
+        margin_val=a.margin_val,
+        margin_rule=effective_rule,
+        margin_op=a.margin_op,
+        margin_expr=a.margin_expr,
+        include_spec=a.include,
+        exclude_spec=a.exclude,
+    )
     lines = write_outputs(
         out,
         rows,
@@ -408,6 +1027,12 @@ def main():
         dev_types=dev_types,
         history_name=a.history_name,
         design=a.design,
+        margin_val=a.margin_val,
+        margin_rule=effective_rule,
+        margin_op=a.margin_op,
+        margin_expr=a.margin_expr,
+        include_spec=a.include,
+        exclude_spec=a.exclude,
     )
     print("\n".join(lines))
 
